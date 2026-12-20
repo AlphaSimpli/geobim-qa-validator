@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # GeoBIM QA Validator — API + RQ worker image (Python 3.12, pinned)
-FROM python:3.12-slim-bookworm
+FROM python:3.12-slim-trixie
 
 ARG TARGETARCH
 ARG IFCCONVERT_VERSION=0.9.0post1

@@ -1,22 +1,43 @@
 # GeoBIM QA Validator Progress
 
-## Phase 1 — Foundation / Infrastructure
+## Phase 1 — Fixtures & Core Python QA Engine
 
-Status: in progress
+**DONE.** The deterministic IFC fixtures and core IDS/scoring/clash Python engine are implemented.
+Backend test run: 51 passed, 2 skipped. The skips are environmental: `TEST_DATABASE_URL` is not set
+(PostgreSQL migration/seed test), and the host `IfcConvert` binary is not available for the
+IfcConvert-dependent service test.
 
-Implemented:
-- Added the six-service Docker Compose stack: `web`, `api`, `worker`, `postgres`, `redis`, and `seaweedfs`.
-- Added an environment template covering application, database, queue, object storage, and frontend settings.
-- Added a frontend development container.
-- Added SeaweedFS S3 configuration for the local development identity.
+## Phase 2 — DB, SeaweedFS S3 Adapter, FastAPI & RQ Worker
 
-Verification:
-- `docker compose config` passes.
-- Backend Ruff lint and format checks pass.
-- Backend tests pass when run with `uv run python -m pytest -v` (`51 passed`, `2 skipped`).
-- Frontend baseline typecheck currently reports pre-existing source errors in `KpiBar.tsx`, `SceneViewer.tsx`, and `lab.tsx`.
+**DONE pending live service verification.** Database models/migrations, object-storage adapter,
+FastAPI routes, and RQ worker code are implemented. `uv run --frozen pytest -v` now works directly
+and passes (51 passed, 2 skipped).
 
-Remaining:
-- Resolve frontend baseline type/API/ArcGIS typing errors.
-- Add/verify a usable top-level frontend entrypoint.
-- Run the remaining frontend lint/build checks.
+## Phase 3 — Docker Compose, `IfcConvert` & Seed Script
+
+**IN PROGRESS.** `docker-compose.yml`, `.env.example`, SeaweedFS configuration, and `web/Dockerfile`
+are added and `docker compose config` passes. Live `docker compose up --build`, fixture/sample
+seeding, and Linux-worker `IfcConvert` execution remain to be verified. The Compose API command runs
+Alembic migrations; the sample `.ifc` seed/generation script is not currently invoked by
+`docker-compose.yml`.
+
+## Phase 4 — React 19 + ArcGIS 5.2 + Calcite Frontend
+
+**IN PROGRESS.** Added the missing top-level React entrypoint and cleared frontend TypeScript errors.
+The app retains zero-API-key fallback scene rendering, underground navigation, ground-opacity control,
+and bidirectional issue-table/scene selection. Frontend verification:
+- `npm run typecheck`: PASS
+- `npm run lint`: PASS (0 errors)
+- `npm run build`: PASS (ArcGIS chunk-size warning only)
+
+## Phase 5 — CI, E2E Verification & Portfolio README
+
+**NOT STARTED.**
+
+## Infrastructure Checks
+
+- `backend/Dockerfile` downloads an architecture-aware official IfcOpenShell IfcConvert release,
+  installs it at `/opt/ifcconvert/IfcConvert`, symlinks `/usr/local/bin/IfcConvert`, and verifies
+  `IfcConvert --version` during image build.
+- `.gitignore`/nested ignore files exclude `.env`, `.venv/`, `node_modules/`, and `dist/`.
+- Docker Compose configuration passes; live boot was not run per instruction.

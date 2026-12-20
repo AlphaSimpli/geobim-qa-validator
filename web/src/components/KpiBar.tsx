@@ -171,7 +171,7 @@ export default function KpiBar({ audit, stats }: KpiBarProps) {
         </div>
         <footer className="kpi-foot">
           <span className="kpi-critical">
-            <calcite-icon icon="bolt" scale="s" />
+            <calcite-icon icon="flash" scale="s" />
             {pluralize(stats.critical_clashes, "critical clash", "critical clashes")}
           </span>
           <span className="kpi-foot-count">S5 open</span>

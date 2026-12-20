@@ -2,10 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Camera from "@arcgis/core/Camera.js";
 import Graphic from "@arcgis/core/Graphic.js";
 import Ground from "@arcgis/core/Ground.js";
-import Map from "@arcgis/core/Map.js";
+import ArcgisMap from "@arcgis/core/Map.js";
 import Basemap from "@arcgis/core/Basemap.js";
 import Point from "@arcgis/core/geometry/Point.js";
-import type Mesh from "@arcgis/core/geometry/support/Mesh.js";
+import type Mesh from "@arcgis/core/geometry/Mesh.js";
 import type MeshComponent from "@arcgis/core/geometry/support/MeshComponent.js";
 import * as meshUtils from "@arcgis/core/geometry/support/meshUtils.js";
 import GraphicsLayer from "@arcgis/core/layers/GraphicsLayer.js";
@@ -78,7 +78,7 @@ interface MaterialBackup {
 function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneViewerProps) {
   const hostRef = useRef<ArcgisScene | null>(null);
   const viewRef = useRef<SceneView | null>(null);
-  const mapRef = useRef<Map | null>(null);
+  const mapRef = useRef<ArcgisMap | null>(null);
   const groundRef = useRef<Ground | null>(null);
   const markersRef = useRef<GraphicsLayer | null>(null);
   const meshRef = useRef<Mesh | null>(null);
@@ -133,15 +133,15 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
     (async () => {
       const ground = new Ground({
         surfaceColor: GROUND_SURFACE_RGB,
-        undergroundColor: GROUND_UNDERGROUND_RGB,
         opacity: ABOVE_GROUND_OPACITY,
         navigationConstraint: { type: "stay-above" },
       });
+      (ground as Ground & { undergroundColor: unknown }).undergroundColor = GROUND_UNDERGROUND_RGB;
       const basemap = new Basemap({ baseLayers: [], title: "Site grid" });
-      const siteLayer = new GraphicsLayer({ id: "site-grid", elevationInfo: { mode: "absolute" } });
+      const siteLayer = new GraphicsLayer({ id: "site-grid", elevationInfo: { mode: "absolute-height" } });
       const meshLayer = new GraphicsLayer({ id: "model-mesh" });
       const markersLayer = new GraphicsLayer({ id: "issue-markers" });
-      const map = new Map({ basemap, ground });
+      const map = new ArcgisMap({ basemap, ground });
       map.addMany([siteLayer, meshLayer, markersLayer]);
       for (const graphic of createSiteGrid(scene, bounds)) siteLayer.add(graphic);
 
@@ -270,11 +270,6 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
       } catch {
         /* map component may have destroyed the view on disconnect */
       }
-      try {
-        if (map && !map.destroyed) map.destroy();
-      } catch {
-        /* ignore */
-      }
       viewRef.current = null;
       mapRef.current = null;
       groundRef.current = null;
@@ -351,7 +346,7 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
     const layer = markersRef.current;
     if (!layer) return;
     layer.removeAll();
-    const stackByLocation = new Map<string, number>();
+    const stackByLocation = new globalThis.Map<string, number>();
     const ordered = [...issues].sort((a, b) => {
       if (a.id === selectedIssueId) return 1;
       if (b.id === selectedIssueId) return -1;
@@ -389,15 +384,17 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
     const paint = (globalId: string | null, color: string) => {
       if (!globalId) return;
       const component = components.find(
-        (candidate) => candidate.name === globalId && !materialBackupsRef.current.some((b) => b.component === candidate),
+        (candidate: MeshComponent) =>
+          candidate.name === globalId &&
+          !materialBackupsRef.current.some((backup) => backup.component === candidate),
       );
       if (!component) return;
       const original = component.material ?? null;
       materialBackupsRef.current.push({ component, material: original });
       component.material = { ...(original ?? {}), color, roughness: 0.4, metallic: 0.1 };
     };
-    paint(issue.ifcGlobalId, ELEMENT_HIGHLIGHT_COLOR);
-    paint(issue.relatedGlobalId, RELATED_HIGHLIGHT_COLOR);
+    paint(issue.ifc_global_id, ELEMENT_HIGHLIGHT_COLOR);
+    paint(issue.related_global_id, RELATED_HIGHLIGHT_COLOR);
   }, [issues, selectedIssueId, meshTick, viewTick]);
 
   const originLabel = scene.origin_label || "Site origin";

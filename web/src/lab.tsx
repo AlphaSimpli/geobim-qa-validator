@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import esriConfig from "@arcgis/core/config.js";
+import Camera from "@arcgis/core/Camera.js";
 import Basemap from "@arcgis/core/Basemap.js";
 import Graphic from "@arcgis/core/Graphic.js";
 import Ground from "@arcgis/core/Ground.js";
@@ -80,10 +81,10 @@ function Lab() {
     (async () => {
       const ground = new Ground({
         surfaceColor: [13, 22, 34],
-        undergroundColor: [32, 48, 68],
         opacity: under ? 0.32 : 1,
         navigationConstraint: { type: under ? "none" : "stay-above" },
       });
+      (ground as Ground & { undergroundColor: unknown }).undergroundColor = [32, 48, 68];
       const map = new Map({ basemap: new Basemap({ baseLayers: [], title: "None" }), ground });
       const markers = new GraphicsLayer({ id: "markers" });
       const meshes = new GraphicsLayer({ id: "meshes" });
@@ -103,7 +104,12 @@ function Lab() {
         site.add(
           new Graphic({
             geometry: new Polyline({
-              paths: [[[pa.longitude, pa.latitude, pa.z], [pb.longitude, pb.latitude, pb.z]]],
+              paths: [
+                [
+                  [pa.longitude!, pa.latitude!, pa.z!],
+                  [pb.longitude!, pb.latitude!, pb.z!],
+                ],
+              ],
               spatialReference: { wkid: 4326 },
             }),
             symbol: new LineSymbol3D({
@@ -120,7 +126,6 @@ function Lab() {
       for (let x = x0; x <= x1; x += 1) addLine([x, y0], [x, y1], x % 5 === 0);
       for (let y = y0; y <= y1; y += 1) addLine([x0, y], [x1, y], y % 5 === 0);
 
-      // @ts-expect-error - lumina accessor
       el.map = map;
       await el.viewOnReady();
       if (disposed) return;
@@ -131,7 +136,10 @@ function Lab() {
       const rect = el.getBoundingClientRect();
       const aspect = rect.width / Math.max(rect.height, 1);
       const p = pose({ min, max }, under, aspect);
-      await view.goTo({ position: p.position, heading: p.heading, tilt: p.tilt, fov: p.fov }, { animate: false });
+      await view.goTo(
+        new Camera({ position: p.position, heading: p.heading, tilt: p.tilt }),
+        { animate: false },
+      );
       console.log("[lab] initial pose done; camera", JSON.stringify(view.camera.toJSON()).slice(0, 200));
 
       const origin = localToPoint(0, 0, 0);
@@ -168,12 +176,12 @@ function Lab() {
         );
       }
       await view.goTo(p, { animate: false });
-      console.log("[lab] final zoom", view.zoom.toFixed(2), "cameraZ", view.camera.position.z.toFixed(2));
+      console.log("[lab] final zoom", view.zoom.toFixed(2), "cameraZ", (view.camera.position.z ?? 0).toFixed(2));
       (window as unknown as Record<string, unknown>).__lab = { view, mesh, markers, map, el, ground };
     })().catch((err) => console.error("[lab] ERROR", err));
     return () => {
       disposed = true;
-      const el2 = ref.current;
+      const el2 = el;
       try {
         el2?.view?.destroy();
       } catch {
@@ -182,7 +190,6 @@ function Lab() {
     };
   }, [under]);
 
-  // @ts-expect-error - custom element
   return <arcgis-scene ref={ref} style={{ width: "100%", height: "100%" }} />;
 }
 

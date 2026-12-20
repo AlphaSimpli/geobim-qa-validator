@@ -1,0 +1,1 @@
+# geobim-qa-validator

@@ -276,7 +276,7 @@ def create_demo_audit(db: Session = Depends(get_db)) -> AuditRunRead:
     settings = get_settings()
     if not settings.demo_ifc_path.is_file():
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Demo fixture is missing: {settings.demo_ifc_path}",
         )
     ids_bytes: bytes | None = None

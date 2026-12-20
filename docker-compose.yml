@@ -27,6 +27,9 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-geobim}:${POSTGRES_PASSWORD:-geobim}@postgres:5432/${POSTGRES_DB:-geobim}
       REDIS_URL: redis://redis:6379/0
       S3_ENDPOINT_URL: http://seaweedfs:8333
+      SAMPLES_DIR: /samples
+    volumes:
+      - ./samples:/samples:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -53,6 +56,9 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-geobim}:${POSTGRES_PASSWORD:-geobim}@postgres:5432/${POSTGRES_DB:-geobim}
       REDIS_URL: redis://redis:6379/0
       S3_ENDPOINT_URL: http://seaweedfs:8333
+      SAMPLES_DIR: /samples
+    volumes:
+      - ./samples:/samples:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -60,6 +66,17 @@ services:
         condition: service_healthy
       seaweedfs:
         condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os; from redis import Redis; from rq import Worker; c=Redis.from_url(os.environ['REDIS_URL']); c.ping(); q=os.environ.get('RQ_QUEUE_NAME','geobim-audits'); raise SystemExit(0 if any(q in [x.name for x in w.queues] for w in Worker.all(connection=c)) else 1)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   postgres:
     image: postgres:17-alpine

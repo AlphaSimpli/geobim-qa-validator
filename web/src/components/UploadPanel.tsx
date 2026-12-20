@@ -210,7 +210,7 @@ export default function UploadPanel({
             {ifcDragging ? "Release to attach the IFC model" : "Drop your IFC model here"}
           </span>
           <span className="dropzone-hint">
-            or <u>browse files</u> · .ifc up to {limitMb} MB
+            {" "}or <u>browse files</u> · .ifc up to {limitMb} MB
           </span>
         </div>
       )}
@@ -302,6 +302,7 @@ export default function UploadPanel({
                     type="checkbox"
                     checked={checked}
                     onChange={() => onToggleClashSet(set.id)}
+                    className="visually-hidden"
                   />
                   <span className="clash-check" aria-hidden="true">
                     <calcite-icon icon="check" scale="s" />

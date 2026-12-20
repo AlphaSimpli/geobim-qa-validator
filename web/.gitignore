@@ -1,0 +1,8 @@
+node_modules
+dist
+public/*
+!public/favicon.svg
+*.local
+.env
+.env.*
+!.env.example

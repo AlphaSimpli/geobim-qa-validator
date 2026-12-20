@@ -1,0 +1,65 @@
+[project]
+name = "geobim-qa-validator-backend"
+version = "0.1.0"
+description = "GeoBIM QA Validator API and worker: IDS validation, 3D clash detection, BCF export."
+readme = "../README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "alembic>=1.18,<2",
+    "bcf-client==0.9.0",
+    "boto3>=1.45,<2",
+    "fastapi>=0.168,<0.169",
+    "ifcclash==0.9.0",
+    "ifcopenshell==0.9.0.post1",
+    "ifctester==0.9.0",
+    "numpy>=2.0,<3",
+    "psycopg[binary]>=3.3,<4",
+    "pydantic>=2.12,<3",
+    "pydantic-settings>=2.12,<3",
+    "python-multipart>=0.0.20,<1",
+    "redis>=8,<9",
+    "rq>=3.1,<4",
+    "shapely>=2.0,<3",
+    "sqlalchemy>=2.0,<3",
+    "uvicorn[standard]>=0.58,<0.59",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29,<1",
+    "pytest>=9,<10",
+    "pytest-cov>=7,<8",
+    "ruff>=0.17,<1",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+extend-exclude = ["alembic/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "C4", "SIM", "RUF"]
+ignore = ["B008", "RUF001", "RUF002", "RUF003", "RUF012"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["SIM117", "RUF005"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+filterwarnings = [
+    "ignore::DeprecationWarning",
+    "ignore::PendingDeprecationWarning",
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated",
+]
+markers = [
+    "postgres: test that requires a PostgreSQL database (TEST_DATABASE_URL)",
+    "ifcconvert: test that requires the IfcConvert binary",
+]

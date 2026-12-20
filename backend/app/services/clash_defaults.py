@@ -1,0 +1,101 @@
+"""Built-in clash/clearance rule set configurations.
+
+Idempotently seeded on API startup and used as the default selection for the
+demo audit.  All selectors are IfcOpenShell selector queries.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.logging import get_logger
+from app.models.audit import ClashSetConfig
+from app.models.enums import ClashMode, SourceMode
+
+logger = get_logger(__name__)
+
+STRUCTURE_SELECTORS = "IfcBeam, IfcColumn, IfcSlab, IfcFooting"
+MEP_SELECTORS = "IfcPipeSegment, IfcDuctSegment, IfcCableCarrierSegment"
+
+
+def default_clash_set_definitions() -> list[dict[str, Any]]:
+    """Return fresh dicts describing the three built-in clash sets."""
+
+    return [
+        {
+            "name": "MEP vs Structure — Hard Clash",
+            "description": (
+                "Detects physical interpenetration between structural framing "
+                "(beams, columns, slabs, footings) and MEP services (pipe, duct and "
+                "cable-carrier segments)."
+            ),
+            "mode": ClashMode.COLLISION,
+            "selector_a": STRUCTURE_SELECTORS,
+            "selector_b": MEP_SELECTORS,
+            "source_mode_a": SourceMode.INCLUDE,
+            "source_mode_b": SourceMode.INCLUDE,
+            "allow_touching": False,
+            "check_all": True,
+            "tolerance": None,
+            "clearance": None,
+        },
+        {
+            "name": "MEP vs Structure — Clearance 100 mm",
+            "description": (
+                "Flags MEP services routed closer than 100 mm to structural elements, "
+                "including hard clashes. Severity scales with the distance / clearance ratio."
+            ),
+            "mode": ClashMode.CLEARANCE,
+            "selector_a": STRUCTURE_SELECTORS,
+            "selector_b": MEP_SELECTORS,
+            "source_mode_a": SourceMode.INCLUDE,
+            "source_mode_b": SourceMode.INCLUDE,
+            "allow_touching": False,
+            "check_all": True,
+            "clearance": 0.1,
+            "tolerance": None,
+        },
+        {
+            "name": "Architecture vs MEP — Hard Clash",
+            "description": (
+                "Detects hard clashes between walls and MEP services (e.g. pipes or "
+                "ducts embedded in or passing through walls)."
+            ),
+            "mode": ClashMode.COLLISION,
+            "selector_a": "IfcWall",
+            "selector_b": MEP_SELECTORS,
+            "source_mode_a": SourceMode.INCLUDE,
+            "source_mode_b": SourceMode.INCLUDE,
+            "allow_touching": False,
+            "check_all": True,
+            "tolerance": None,
+            "clearance": None,
+        },
+    ]
+
+
+def seed_default_clash_sets(db: Session) -> int:
+    """Create the default clash sets when the table is empty.
+
+    Returns the number of inserted configurations.
+    """
+
+    existing = db.scalar(select(func.count()).select_from(ClashSetConfig)) or 0
+    if existing:
+        return 0
+    for definition in default_clash_set_definitions():
+        db.add(ClashSetConfig(is_default=True, **definition))
+    db.commit()
+    logger.info("Seeded %d default clash sets", len(default_clash_set_definitions()))
+    return len(default_clash_set_definitions())
+
+
+__all__ = [
+    "MEP_SELECTORS",
+    "STRUCTURE_SELECTORS",
+    "default_clash_set_definitions",
+    "seed_default_clash_sets",
+]

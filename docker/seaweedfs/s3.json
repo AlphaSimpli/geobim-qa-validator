@@ -1,0 +1,14 @@
+{
+  "identities": [
+    {
+      "name": "geobim",
+      "credentials": [
+        {
+          "accessKey": "geobim",
+          "secretKey": "geobim-secret-key"
+        }
+      ],
+      "actions": ["Admin", "Read", "Write", "List"]
+    }
+  ]
+}

@@ -30,6 +30,43 @@ def _table_names(database_url: str) -> set[str]:
     return {row[0] for row in rows}
 
 
+def _columns(db_path: Path, table: str) -> set[str]:
+    with sqlite3.connect(db_path) as connection:
+        return {row[1] for row in connection.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+AUDIT_MODEL_COLUMNS = {
+    "id",
+    "audit_id",
+    "filename",
+    "discipline",
+    "ifc_schema",
+    "length_unit",
+    "element_count",
+    "s3_key_ifc",
+    "s3_key_glb",
+    "ids_s3_key",
+    "ids_filename",
+    "ids_summary",
+    "accuracy_pct",
+    "glb_node_count",
+    "glb_size_bytes",
+    "bounds_local",
+    "bounds_global",
+    "geolocation",
+    "created_at",
+}
+GEOREF_AUDIT_COLUMNS = {"georef_status", "georef_report", "expected_epsg"}
+PROVENANCE_ISSUE_COLUMNS = {
+    "model_a_id",
+    "model_b_id",
+    "model_a_discipline",
+    "model_b_discipline",
+    "model_a_name",
+    "model_b_name",
+}
+
+
 def test_alembic_upgrade_and_downgrade_on_sqlite(monkeypatch: pytest.MonkeyPatch) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         db_path = Path(tmp) / "migrate.db"
@@ -39,7 +76,7 @@ def test_alembic_upgrade_and_downgrade_on_sqlite(monkeypatch: pytest.MonkeyPatch
 
         command.upgrade(cfg, "head")
         tables = _table_names(url)
-        assert {"clash_set_configs", "audit_runs", "issues", "alembic_version"} <= tables
+        assert {"clash_set_configs", "audit_runs", "issues", "audit_models", "alembic_version"} <= tables
 
         # Column-level sanity check for the issues table.
         with sqlite3.connect(db_path) as connection:
@@ -47,6 +84,7 @@ def test_alembic_upgrade_and_downgrade_on_sqlite(monkeypatch: pytest.MonkeyPatch
             # (seq, name, unique, origin, partial)
             index_rows = connection.execute("PRAGMA index_list(issues)").fetchall()
         assert {"audit_run_id", "fingerprint", "severity", "status", "review_history", "details"} <= columns
+        assert columns >= PROVENANCE_ISSUE_COLUMNS
         index_names = {row[1] for row in index_rows}
         assert "ix_issues_audit_severity" in index_names
         # The (audit_run_id, fingerprint) UniqueConstraint is enforced by a unique index.
@@ -54,10 +92,61 @@ def test_alembic_upgrade_and_downgrade_on_sqlite(monkeypatch: pytest.MonkeyPatch
 
         command.downgrade(cfg, "base")
         remaining = _table_names(url)
-        assert not ({"clash_set_configs", "audit_runs", "issues"} & remaining)
+        assert not ({"clash_set_configs", "audit_runs", "issues", "audit_models"} & remaining)
 
         command.upgrade(cfg, "head")
-        assert {"clash_set_configs", "audit_runs", "issues"} <= _table_names(url)
+        assert {"clash_set_configs", "audit_runs", "issues", "audit_models"} <= _table_names(url)
+
+
+def test_migration_0002_federated_schema_is_reversible(monkeypatch: pytest.MonkeyPatch) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "federated_migrate.db"
+        url = f"sqlite:///{db_path}"
+        monkeypatch.setenv("DATABASE_URL", url)
+        cfg = _alembic_config()
+
+        command.upgrade(cfg, "head")
+        assert "audit_models" in _table_names(url)
+        assert _columns(db_path, "audit_models") == AUDIT_MODEL_COLUMNS
+        assert _columns(db_path, "audit_runs") >= GEOREF_AUDIT_COLUMNS
+        assert _columns(db_path, "issues") >= PROVENANCE_ISSUE_COLUMNS
+
+        with sqlite3.connect(db_path) as connection:
+            model_indexes = {
+                row[1]: row for row in connection.execute("PRAGMA index_list(audit_models)").fetchall()
+            }
+            assert "ix_audit_models_audit_id" in model_indexes
+            assert model_indexes["ix_audit_models_audit_id"][2] == 0  # non-unique index
+
+            # The discipline CHECK constraint accepts known values and rejects others.
+            insert_sql = (
+                "INSERT INTO audit_models (id, audit_id, filename, discipline, ifc_schema, "
+                "length_unit, element_count, s3_key_ifc, glb_node_count, glb_size_bytes, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            )
+            connection.execute(
+                insert_sql,
+                ("a" * 32, "b" * 32, "arch.ifc", "ARCH", "IFC4", "METRE", 4, "k", 4, 10, "2026-12-21"),
+            )
+            with pytest.raises(sqlite3.IntegrityError):
+                connection.execute(
+                    insert_sql,
+                    ("c" * 32, "b" * 32, "bad.ifc", "INVALID", "IFC4", "METRE", 1, "k", 1, 10, "2026-12-21"),
+                )
+
+        # Downgrading one revision removes only the federated additions.
+        command.downgrade(cfg, "20261220_0001")
+        assert "audit_models" not in _table_names(url)
+        assert not (GEOREF_AUDIT_COLUMNS & _columns(db_path, "audit_runs"))
+        assert not (PROVENANCE_ISSUE_COLUMNS & _columns(db_path, "issues"))
+        assert {"total_checks", "accuracy_pct", "summary"} <= _columns(db_path, "audit_runs")
+        assert {"fingerprint", "details", "review_history"} <= _columns(db_path, "issues")
+
+        # Re-upgrading restores the full schema.
+        command.upgrade(cfg, "head")
+        assert "audit_models" in _table_names(url)
+        assert _columns(db_path, "audit_runs") >= GEOREF_AUDIT_COLUMNS
+        assert _columns(db_path, "issues") >= PROVENANCE_ISSUE_COLUMNS
 
 
 def test_alembic_check_reports_no_drift() -> None:

@@ -19,7 +19,7 @@ from typing import Any
 import ifcopenshell
 from ifctester import ids, reporter
 
-from app.models.enums import IssueSource, IssueStatus
+from app.models.enums import Discipline, IssueSource, IssueStatus
 from app.schemas import IdsSummary
 from app.services.scoring import compute_accuracy_pct, fingerprint, ids_severity
 
@@ -94,18 +94,43 @@ def _format_facet_value(raw: str) -> str:
     return text
 
 
-def run_ids_ruleset(ifc_path: Path, ids_path: Path) -> IdsRunResult:
-    """Validate ``ifc_path`` against the IDS ruleset at ``ids_path``."""
+def run_ids_ruleset(
+    ifc_path: Path,
+    ids_path: Path,
+    *,
+    model_key: str | None = None,
+    model_id: Any = None,
+    discipline: Discipline | str | None = None,
+    filename: str | None = None,
+) -> IdsRunResult:
+    """Validate ``ifc_path`` against the IDS ruleset at ``ids_path``.
+
+    When ``model_key`` is supplied (federated audits) issue fingerprints include
+    the model identity so identical GlobalIds in different files do not collide.
+    ``model_id`` / ``discipline`` / ``filename`` are recorded as provenance on
+    every issue payload.
+    """
 
     ids_doc = ids.open(str(ids_path), validate=True)
     ifc = ifcopenshell.open(str(ifc_path))
     ids_doc.validate(ifc)
 
+    report_filename = filename or ifc_path.name
     # Machine-readable ifctester report (check/requirement level).
     report = reporter.Json(ids_doc, hide_skipped=False).report()
     # Never leak local temporary paths into the downloadable report.
-    report["filename"] = ifc_path.name
-    report["filepath"] = ifc_path.name
+    report["filename"] = report_filename
+    report["filepath"] = report_filename
+    discipline_value: Discipline | None
+    if discipline is None:
+        discipline_value = None
+    elif isinstance(discipline, Discipline):
+        discipline_value = discipline
+    else:
+        try:
+            discipline_value = Discipline(str(discipline))
+        except ValueError:
+            discipline_value = None
 
     total_checks = 0
     failed_checks = 0
@@ -154,10 +179,14 @@ def run_ids_ruleset(ifc_path: Path, ids_path: Path) -> IdsRunResult:
                     f"specification “{spec.name}”. The {facet_type.lower()} requirement "
                     f"“{label}”{f' ({value})' if value else ''} failed: {reason}"
                 )
+                fingerprint_parts = ["ids"]
+                if model_key is not None:
+                    fingerprint_parts.append(str(model_key))
+                fingerprint_parts.extend([spec.name, facet_type, requirement_text, guid])
                 issues.append(
                     {
                         "source_type": IssueSource.IDS,
-                        "fingerprint": fingerprint("ids", spec.name, facet_type, requirement_text, guid),
+                        "fingerprint": fingerprint(*fingerprint_parts),
                         "title": _facet_title(facet_type, label, element),
                         "description": description,
                         "severity": severity,
@@ -168,6 +197,12 @@ def run_ids_ruleset(ifc_path: Path, ids_path: Path) -> IdsRunResult:
                         "related_global_id": None,
                         "related_ifc_class": None,
                         "related_element_name": None,
+                        "model_a_id": model_id,
+                        "model_a_discipline": discipline_value,
+                        "model_a_name": report_filename,
+                        "model_b_id": None,
+                        "model_b_discipline": None,
+                        "model_b_name": None,
                         "specification": _truncate(spec.name),
                         "requirement": requirement_text,
                         "location": None,

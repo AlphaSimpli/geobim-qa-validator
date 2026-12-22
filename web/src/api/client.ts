@@ -3,6 +3,8 @@ import type {
   AuditRunList,
   ClashSet,
   ClashSetCreate,
+  Discipline,
+  GeorefReport,
   HealthResponse,
   Issue,
   IssueListResponse,
@@ -113,17 +115,54 @@ export function deleteClashSet(clashSetId: string): Promise<void> {
 /* Audits                                                              */
 /* ------------------------------------------------------------------ */
 
-export interface UploadAuditInput {
+export interface UploadModelInput {
   file: File;
+  discipline: Discipline;
+}
+
+export interface UploadAuditInput {
+  /** Legacy single-file upload (kept for backward compatibility). */
+  file?: File;
+  /** One or more IFC models with per-model disciplines (federated uploads). */
+  files?: UploadModelInput[];
+  /** Shared optional IDS ruleset applied to every model. */
   idsFile?: File | null;
+  /** Optional expected CRS for the georeferencing pre-flight (e.g. EPSG:26918). */
+  expectedEpsg?: string;
   name?: string;
   clashSetIds?: string[];
 }
 
 export function createAudit(input: UploadAuditInput): Promise<AuditRun> {
+  const models: UploadModelInput[] =
+    input.files && input.files.length > 0
+      ? input.files
+      : input.file
+        ? [{ file: input.file, discipline: "OTHER" }]
+        : [];
+  if (models.length === 0) {
+    return Promise.reject(new ApiError(422, "At least one .ifc file is required."));
+  }
+
   const form = new FormData();
-  form.append("file", input.file, input.file.name);
+  if (models.length === 1) {
+    // Single-model uploads keep the original v0.1 multipart shape.
+    const [model] = models;
+    form.append("file", model.file, model.file.name);
+    if (model.discipline && model.discipline !== "OTHER") {
+      form.append("discipline", model.discipline);
+    }
+  } else {
+    // First model travels as `file`, additional models as repeated `files`.
+    // `disciplines` aligns positionally with the uploaded IFC order.
+    form.append("file", models[0].file, models[0].file.name);
+    for (const model of models.slice(1)) {
+      form.append("files", model.file, model.file.name);
+    }
+    for (const model of models) form.append("disciplines", model.discipline);
+  }
   if (input.idsFile) form.append("ids_file", input.idsFile, input.idsFile.name);
+  if (input.expectedEpsg?.trim()) form.append("expected_epsg", input.expectedEpsg.trim());
   if (input.name?.trim()) form.append("name", input.name.trim());
   for (const id of input.clashSetIds ?? []) form.append("clash_set_ids", id);
   return request<AuditRun>("/audits", { method: "POST", body: form });
@@ -131,6 +170,10 @@ export function createAudit(input: UploadAuditInput): Promise<AuditRun> {
 
 export function runDemoAudit(): Promise<AuditRun> {
   return request<AuditRun>("/audits/demo", { method: "POST" });
+}
+
+export function runFederatedDemoAudit(): Promise<AuditRun> {
+  return request<AuditRun>("/audits/demo-federated", { method: "POST" });
 }
 
 export function listAudits(limit = 30, signal?: AbortSignal): Promise<AuditRunList> {
@@ -143,6 +186,10 @@ export function getAudit(auditId: string, signal?: AbortSignal): Promise<AuditRu
 
 export function deleteAudit(auditId: string): Promise<void> {
   return request<void>(`/audits/${auditId}`, { method: "DELETE" });
+}
+
+export function getAuditGeoref(auditId: string, signal?: AbortSignal): Promise<GeorefReport> {
+  return request<GeorefReport>(`/audits/${auditId}/georef`, { signal });
 }
 
 /* ------------------------------------------------------------------ */
@@ -179,6 +226,10 @@ export function updateIssue(issueId: string, patch: IssueUpdate): Promise<Issue>
 
 export function auditSceneUrl(auditId: string): string {
   return `${API_PREFIX}/audits/${auditId}/scene`;
+}
+
+export function auditModelSceneUrl(auditId: string, modelId: string): string {
+  return `${API_PREFIX}/audits/${auditId}/models/${modelId}/scene`;
 }
 
 export function auditBcfUrl(auditId: string): string {

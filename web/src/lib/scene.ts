@@ -14,7 +14,7 @@ import IconSymbol3DLayer from "@arcgis/core/symbols/IconSymbol3DLayer.js";
 import LineSymbol3D from "@arcgis/core/symbols/LineSymbol3D.js";
 import LineSymbol3DLayer from "@arcgis/core/symbols/LineSymbol3DLayer.js";
 import PointSymbol3D from "@arcgis/core/symbols/PointSymbol3D.js";
-import type { Bounds, SceneInfo } from "../types/api";
+import type { Bounds, Discipline, SceneInfo } from "../types/api";
 
 const DEG = Math.PI / 180;
 const WGS84_A = 6_378_137;
@@ -57,6 +57,30 @@ export const SEVERITY_HEX: Record<number, string> = {
 export const ELEMENT_HIGHLIGHT_COLOR = "#22d3ee";
 /** Material colour applied to the related element of a clash. */
 export const RELATED_HIGHLIGHT_COLOR = "#fb923c";
+
+/**
+ * Muted discipline tints. Kept deliberately low-saturation so red/orange
+ * clash markers and the cyan/orange element highlights stay legible on top.
+ */
+export const DISCIPLINE_TINTS: Record<Discipline, { rgb: [number, number, number]; hex: string }> = {
+  ARCH: { rgb: [130, 148, 170], hex: "#8294aa" },
+  STR: { rgb: [86, 132, 184], hex: "#5684b8" },
+  MEP: { rgb: [212, 160, 84], hex: "#d4a054" },
+  SITE: { rgb: [138, 150, 96], hex: "#8a9660" },
+  OTHER: { rgb: [160, 170, 182], hex: "#a0aab6" },
+};
+
+export function disciplineTintHex(discipline: Discipline): string {
+  return (DISCIPLINE_TINTS[discipline] ?? DISCIPLINE_TINTS.OTHER).hex;
+}
+
+export function disciplineTintColor(
+  discipline: Discipline,
+  alpha = 1,
+): [number, number, number, number] {
+  const [r, g, b] = (DISCIPLINE_TINTS[discipline] ?? DISCIPLINE_TINTS.OTHER).rgb;
+  return [r, g, b, clamp(alpha, 0, 1)];
+}
 
 export const GROUND_SURFACE_RGB: [number, number, number] = [13, 22, 34];
 export const GROUND_UNDERGROUND_RGB: [number, number, number] = [24, 36, 54];

@@ -81,6 +81,13 @@ class Settings(BaseSettings):
     scene_origin_label: str = "Paris — Coordination Site"
     scene_origin_z: float = 0.0
 
+    # --- Georeferencing checks (federated audits) -------------------------
+    # When set (e.g. "EPSG:26918"), every federated model must declare this CRS.
+    expected_epsg: str | None = None
+    georef_origin_tolerance_m: float = 0.05
+    georef_scale_tolerance: float = 0.001
+    georef_grid_north_tolerance_deg: float = 0.05
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def _split_cors_origins(cls, value: object) -> object:

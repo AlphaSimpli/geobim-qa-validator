@@ -1,7 +1,9 @@
 /** Typed mirrors of the FastAPI Pydantic schemas (backend/app/schemas). */
 
 export type AuditStatus = "queued" | "running" | "succeeded" | "failed";
-export type IssueSource = "ids" | "clash";
+export type IssueSource = "ids" | "clash" | "georef";
+export type Discipline = "ARCH" | "STR" | "MEP" | "SITE" | "OTHER";
+export type GeorefStatus = "pass" | "warn" | "fail";
 export type IssueStatus =
   | "unreviewed"
   | "in_review"
@@ -135,6 +137,123 @@ export interface ClashRunSummary {
   unique_clashes: number;
 }
 
+/** One federated model attached to an audit run. */
+export interface AuditModel {
+  id: string;
+  filename: string;
+  discipline: Discipline;
+  ifc_schema: string;
+  length_unit: string;
+  element_count: number;
+  ids_filename: string | null;
+  ids_summary: IdsSummary | null;
+  accuracy_pct: number | null;
+  glb_node_count: number;
+  glb_size_bytes: number;
+  bounds_local: Bounds | null;
+  bounds_global: Bounds | null;
+  geolocation: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface GeorefCounts {
+  warn: number;
+  fail: number;
+  total: number;
+}
+
+export interface GeorefSummary {
+  status: GeorefStatus | null;
+  expected_epsg: string | null;
+  counts: GeorefCounts;
+  model_count: number;
+  georeferenced_count: number;
+  all_georeferenced: boolean;
+  pairwise_ok: boolean | null;
+  error: string | null;
+}
+
+export interface GeorefMapConversion {
+  Eastings: number | null;
+  Northings: number | null;
+  OrthogonalHeight: number | null;
+  Scale: number | null;
+}
+
+export interface GeorefCheck {
+  code: string;
+  level: "info" | "warn" | "fail" | string;
+  severity: number;
+  title: string;
+  message: string;
+  model_ids?: string[];
+  details?: Record<string, unknown>;
+}
+
+export interface GeorefModelCheck {
+  code: string;
+  level: "info" | "warn" | "fail" | string;
+  severity: number;
+  title: string;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+export interface GeorefModel {
+  model_id: string;
+  filename: string;
+  discipline: Discipline;
+  ifc_schema: string;
+  length_unit: string;
+  length_unit_scale: number;
+  crs: Record<string, unknown> | null;
+  crs_name: string | null;
+  crs_valid: boolean;
+  normalized_crs: string | null;
+  map_conversion: GeorefMapConversion | null;
+  map_conversion_missing: string[];
+  map_unit: string | null;
+  grid_north_deg: number;
+  site: Record<string, unknown> | null;
+  georeferenced: boolean;
+  bounds_local: Bounds | null;
+  bounds_global: Bounds | null;
+  checks: GeorefModelCheck[];
+}
+
+export interface GeorefPairwise {
+  model_a_id: string;
+  model_b_id: string;
+  model_a_filename: string;
+  model_b_filename: string;
+  model_a_discipline: Discipline;
+  model_b_discipline: Discipline;
+  crs_match: boolean | null;
+  schema_match: boolean;
+  length_unit_match: boolean | null;
+  both_georeferenced: boolean;
+  bounds_overlap: boolean | null;
+  xy_overlap_area_m2: number | null;
+  overlap_volume_m3: number | null;
+  origin_horizontal_delta_m: number | null;
+  origin_vertical_delta_m: number | null;
+  scale_relative_delta: number | null;
+  grid_north_delta_deg: number | null;
+  checks: string[];
+  aligned: boolean;
+}
+
+export interface GeorefReport {
+  status: GeorefStatus;
+  expected_epsg: string | null;
+  tolerances: Record<string, number>;
+  counts: GeorefCounts;
+  models: GeorefModel[];
+  checks: GeorefCheck[];
+  pairwise: GeorefPairwise[];
+  error: string | null;
+}
+
 export interface AuditSummary {
   ifc_schema: string;
   ifc_classes: Record<string, number>;
@@ -153,9 +272,10 @@ export interface IssueStats {
   critical_clashes: number;
   ids_issues: number;
   clash_issues: number;
+  georef_issues: number;
   by_severity: Record<string, number>;
   by_status: Record<IssueStatus, number>;
-  by_source: Record<IssueSource, number>;
+  by_source: Partial<Record<IssueSource, number>>;
 }
 
 export interface AuditUrls {
@@ -185,7 +305,12 @@ export interface AuditRun {
   accuracy_pct: number | null;
   specs_total: number;
   specs_passed: number;
+  georef_status: GeorefStatus | null;
+  georef_summary: GeorefSummary | null;
+  georef_report: GeorefReport | null;
+  expected_epsg: string | null;
   summary: AuditSummary;
+  models: AuditModel[];
   stats: IssueStats;
   urls: AuditUrls;
   created_at: string;
@@ -253,6 +378,14 @@ export interface IdsIssueDetails {
   severity_rationale: string;
 }
 
+export interface GeorefIssueDetails {
+  code: string;
+  level: string;
+  model_ids: string[];
+  models: Array<{ id: string; filename: string; discipline: Discipline }>;
+  [key: string]: unknown;
+}
+
 export interface Issue {
   id: string;
   audit_run_id: string;
@@ -268,13 +401,19 @@ export interface Issue {
   related_global_id: string | null;
   related_ifc_class: string | null;
   related_element_name: string | null;
+  model_a_id: string | null;
+  model_b_id: string | null;
+  model_a_discipline: Discipline | null;
+  model_b_discipline: Discipline | null;
+  model_a_name: string | null;
+  model_b_name: string | null;
   specification: string | null;
   requirement: string | null;
   location: Vec3 | null;
   location_2: Vec3 | null;
   distance: number | null;
   clash_mode: ClashMode | null;
-  details: ClashIssueDetails | IdsIssueDetails | Record<string, unknown>;
+  details: ClashIssueDetails | IdsIssueDetails | GeorefIssueDetails | Record<string, unknown>;
   assignee: string | null;
   review_history: ReviewHistoryEntry[];
   created_at: string;

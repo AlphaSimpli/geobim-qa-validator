@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     DateTime,
     Float,
     ForeignKey,
@@ -22,7 +23,15 @@ from sqlalchemy import Enum as SAEnum
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
-from app.models.enums import AuditStatus, ClashMode, IssueSource, IssueStatus, SourceMode
+from app.models.enums import (
+    AuditStatus,
+    ClashMode,
+    Discipline,
+    GeorefStatus,
+    IssueSource,
+    IssueStatus,
+    SourceMode,
+)
 
 
 def utcnow() -> datetime:
@@ -106,6 +115,13 @@ class AuditRun(Base):
     specs_total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     specs_passed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
+    # Federated georeferencing results (evaluated for multi-model audits)
+    georef_status: Mapped[GeorefStatus | None] = mapped_column(
+        _enum(GeorefStatus, "georef_status"), nullable=True
+    )
+    georef_report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    expected_epsg: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
     # Rich metadata: bounds, element index, scene anchor, clash set summaries...
     summary: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
 
@@ -121,10 +137,62 @@ class AuditRun(Base):
         passive_deletes=True,
         order_by="Issue.severity.desc(), Issue.created_at.asc()",
     )
+    models: Mapped[list[AuditModel]] = relationship(
+        back_populates="audit_run",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="AuditModel.filename",
+    )
+
+
+class AuditModel(Base):
+    """One IFC model belonging to an audit run (federated coordination)."""
+
+    __tablename__ = "audit_models"
+    __table_args__ = (
+        CheckConstraint(
+            "discipline IN ('ARCH', 'STR', 'MEP', 'SITE', 'OTHER')",
+            name="ck_audit_models_discipline",
+        ),
+        Index("ix_audit_models_audit_id", "audit_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    audit_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("audit_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    discipline: Mapped[Discipline] = mapped_column(
+        _enum(Discipline, "discipline"), nullable=False, default=Discipline.OTHER
+    )
+    ifc_schema: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    length_unit: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    element_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    # Object storage artifacts
+    s3_key_ifc: Mapped[str] = mapped_column(String(512), nullable=False)
+    s3_key_glb: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    ids_s3_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    ids_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    # Per-model QA results
+    ids_summary: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    accuracy_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    glb_node_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    glb_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    # Geometry / georeferencing (local bounds in IFC metres, global bounds in map units)
+    bounds_local: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    bounds_global: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    geolocation: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    audit_run: Mapped[AuditRun] = relationship(back_populates="models")
 
 
 class Issue(Base):
-    """A single IDS non-conformance or clash/clearance finding."""
+    """A single IDS non-conformance, clash/clearance or georeferencing finding."""
 
     __tablename__ = "issues"
     __table_args__ = (
@@ -156,6 +224,18 @@ class Issue(Base):
     related_global_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     related_ifc_class: Mapped[str | None] = mapped_column(String(64), nullable=True)
     related_element_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    # Federation provenance (which model(s) the issue belongs to)
+    model_a_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    model_b_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    model_a_discipline: Mapped[Discipline | None] = mapped_column(
+        _enum(Discipline, "model_a_discipline"), nullable=True
+    )
+    model_b_discipline: Mapped[Discipline | None] = mapped_column(
+        _enum(Discipline, "model_b_discipline"), nullable=True
+    )
+    model_a_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    model_b_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     # Rule provenance
     specification: Mapped[str | None] = mapped_column(String(255), nullable=True)

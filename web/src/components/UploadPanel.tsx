@@ -1,10 +1,22 @@
 import { useRef, useState, type DragEvent } from "react";
-import { formatBytes, joinClassNames } from "../lib/format";
-import type { ClashSet } from "../types/api";
+import {
+  detectDiscipline,
+  DISCIPLINE_LABELS,
+  DISCIPLINE_ORDER,
+  formatBytes,
+  joinClassNames,
+} from "../lib/format";
+import type { ClashSet, Discipline } from "../types/api";
+
+export interface UploadModelPayload {
+  file: File;
+  discipline: Discipline;
+}
 
 export interface UploadPayload {
-  file: File;
+  files: UploadModelPayload[];
   idsFile: File | null;
+  expectedEpsg: string;
   name: string;
   clashSetIds: string[];
 }
@@ -14,6 +26,8 @@ export interface UploadPanelProps {
   selectedClashSetIds: string[];
   onToggleClashSet: (clashSetId: string) => void;
   onUpload: (payload: UploadPayload) => Promise<boolean>;
+  onDemo: () => void | Promise<void>;
+  onFederatedDemo: () => void | Promise<void>;
   onOpenClashSets: () => void;
   busy: boolean;
   error: string | null;
@@ -21,7 +35,15 @@ export interface UploadPanelProps {
   maxUploadMb: number;
 }
 
+interface StagedModel {
+  id: string;
+  file: File;
+  discipline: Discipline;
+}
+
 const DEFAULT_MAX_MB = 100;
+/** Mirrors backend MAX_FEDERATED_MODELS. */
+const MAX_MODELS = 20;
 
 function hasExtension(name: string, extensions: string[]): boolean {
   const lower = name.toLowerCase();
@@ -40,12 +62,14 @@ function clashModeSummary(set: ClashSet): string {
   return "Hard clash";
 }
 
-/** New-audit intake: IFC model, optional IDS ruleset, clash sets and name. */
+/** New-audit intake: 1+ IFC models, disciplines, shared IDS, expected EPSG and clash sets. */
 export default function UploadPanel({
   clashSets,
   selectedClashSetIds,
   onToggleClashSet,
   onUpload,
+  onDemo,
+  onFederatedDemo,
   onOpenClashSets,
   busy,
   error,
@@ -55,33 +79,65 @@ export default function UploadPanel({
   const limitMb = maxUploadMb || DEFAULT_MAX_MB;
   const ifcInputRef = useRef<HTMLInputElement | null>(null);
   const idsInputRef = useRef<HTMLInputElement | null>(null);
-  const [file, setFile] = useState<File | null>(null);
+  const submittingRef = useRef(false);
+  const stagedCounterRef = useRef(0);
+  const [models, setModels] = useState<StagedModel[]>([]);
   const [idsFile, setIdsFile] = useState<File | null>(null);
+  const [expectedEpsg, setExpectedEpsg] = useState("");
   const [name, setName] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
   const [ifcDragging, setIfcDragging] = useState(false);
   const [idsDragging, setIdsDragging] = useState(false);
 
   const message = localError ?? error;
+  const isFederated = models.length > 1;
 
-  const acceptIfc = (candidate: File | undefined | null): boolean => {
-    if (!candidate) return false;
-    if (!hasExtension(candidate.name, [".ifc"])) {
-      setLocalError(`"${candidate.name}" is not an IFC model. Only .ifc files are accepted.`);
-      return false;
+  const nextStagedId = () => {
+    stagedCounterRef.current += 1;
+    return `staged-${stagedCounterRef.current}`;
+  };
+
+  const acceptIfcFiles = (candidates: File[]) => {
+    if (candidates.length === 0) return;
+    const next = [...models];
+    let problem: string | null = null;
+    for (const candidate of candidates) {
+      if (!hasExtension(candidate.name, [".ifc"])) {
+        problem ??= `"${candidate.name}" is not an IFC model. Only .ifc files are accepted.`;
+        continue;
+      }
+      if (candidate.size === 0) {
+        problem ??= `"${candidate.name}" is empty.`;
+        continue;
+      }
+      if (candidate.size > limitMb * 1024 * 1024) {
+        problem ??= `"${candidate.name}" exceeds the ${limitMb} MB upload limit (${formatBytes(candidate.size)}).`;
+        continue;
+      }
+      const duplicate = next.some(
+        (entry) =>
+          entry.file.name === candidate.name &&
+          entry.file.size === candidate.size &&
+          entry.file.lastModified === candidate.lastModified,
+      );
+      if (duplicate) continue;
+      if (next.length >= MAX_MODELS) {
+        problem ??= `At most ${MAX_MODELS} IFC models can be audited at once.`;
+        break;
+      }
+      next.push({
+        id: nextStagedId(),
+        file: candidate,
+        discipline: detectDiscipline(candidate.name),
+      });
     }
-    if (candidate.size === 0) {
-      setLocalError(`"${candidate.name}" is empty.`);
-      return false;
+    setModels(next);
+    if (problem) {
+      setLocalError(problem);
+    } else {
+      setLocalError(null);
+      onDismissError();
     }
-    if (candidate.size > limitMb * 1024 * 1024) {
-      setLocalError(`"${candidate.name}" exceeds the ${limitMb} MB upload limit (${formatBytes(candidate.size)}).`);
-      return false;
-    }
-    setLocalError(null);
-    onDismissError();
-    setFile(candidate);
-    return true;
   };
 
   const acceptIds = (candidate: File | undefined | null): boolean => {
@@ -103,7 +159,7 @@ export default function UploadPanel({
   const handleIfcDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setIfcDragging(false);
-    acceptIfc(event.dataTransfer.files?.[0]);
+    acceptIfcFiles(Array.from(event.dataTransfer.files ?? []));
   };
 
   const handleIdsDrop = (event: DragEvent<HTMLDivElement>) => {
@@ -112,9 +168,14 @@ export default function UploadPanel({
     acceptIds(event.dataTransfer.files?.[0]);
   };
 
-  const clearFile = () => {
-    setFile(null);
-    if (ifcInputRef.current) ifcInputRef.current.value = "";
+  const removeModel = (id: string) => {
+    setModels((current) => current.filter((entry) => entry.id !== id));
+  };
+
+  const setModelDiscipline = (id: string, discipline: Discipline) => {
+    setModels((current) =>
+      current.map((entry) => (entry.id === id ? { ...entry, discipline } : entry)),
+    );
   };
 
   const clearIds = () => {
@@ -123,21 +184,31 @@ export default function UploadPanel({
   };
 
   const handleSubmit = async () => {
-    if (!file || busy) {
-      if (!file) setLocalError("Choose an IFC model (.ifc) to run an audit.");
+    if (models.length === 0) {
+      setLocalError("Choose at least one IFC model (.ifc) to run an audit.");
       return;
     }
-    const ok = await onUpload({
-      file,
-      idsFile,
-      name: name.trim(),
-      clashSetIds: selectedClashSetIds,
-    });
-    if (ok) {
-      clearFile();
-      clearIds();
-      setName("");
-      setLocalError(null);
+    if (busy || submittingRef.current) return;
+    submittingRef.current = true;
+    try {
+      const ok = await onUpload({
+        files: models.map(({ file, discipline }) => ({ file, discipline })),
+        idsFile,
+        expectedEpsg: expectedEpsg.trim(),
+        name: name.trim(),
+        clashSetIds: selectedClashSetIds,
+      });
+      if (ok) {
+        setModels([]);
+        clearIds();
+        setName("");
+        setExpectedEpsg("");
+        setLocalError(null);
+      }
+    } catch (reason) {
+      setLocalError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      submittingRef.current = false;
     }
   };
 
@@ -152,70 +223,111 @@ export default function UploadPanel({
         </div>
         <span className="panel-badge">
           <calcite-icon icon="upload" scale="s" />
-          IFC
+          IFC · IDS · Georef
         </span>
       </header>
 
-      {/* IFC dropzone ------------------------------------------------- */}
+      {/* IFC dropzone (multi-file) ----------------------------------- */}
       <input
         ref={ifcInputRef}
         type="file"
         accept=".ifc"
+        multiple
         className="visually-hidden"
         onChange={(event) => {
-          acceptIfc(event.target.files?.[0]);
+          acceptIfcFiles(Array.from(event.target.files ?? []));
           event.target.value = "";
         }}
       />
 
-      {file ? (
-        <div className="file-card">
-          <span className="file-icon">
-            <calcite-icon icon="file-bim" scale="m" />
-          </span>
-          <span className="file-meta">
-            <span className="file-name" title={file.name}>
-              {file.name}
-            </span>
-            <span className="file-sub">IFC model · {formatBytes(file.size)}</span>
-          </span>
-          <button type="button" className="icon-button" onClick={clearFile} aria-label="Remove IFC model" title="Remove model">
-            <calcite-icon icon="x" scale="s" />
-          </button>
+      {models.length > 0 ? (
+        <div className="model-list" aria-label="Staged IFC models">
+          {models.map((entry) => (
+            <div className="model-row" key={entry.id}>
+              <span className="file-icon">
+                <calcite-icon icon="file-bim" scale="m" />
+              </span>
+              <span className="file-meta">
+                <span className="file-name" title={entry.file.name}>
+                  {entry.file.name}
+                </span>
+                <span className="file-sub">IFC model · {formatBytes(entry.file.size)}</span>
+              </span>
+              <select
+                className="model-select"
+                aria-label={`Discipline for ${entry.file.name}`}
+                value={entry.discipline}
+                onChange={(event) =>
+                  setModelDiscipline(entry.id, event.target.value as Discipline)
+                }
+              >
+                {DISCIPLINE_ORDER.map((discipline) => (
+                  <option key={discipline} value={discipline}>
+                    {discipline} · {DISCIPLINE_LABELS[discipline]}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="icon-button"
+                onClick={() => removeModel(entry.id)}
+                aria-label={`Remove ${entry.file.name}`}
+                title="Remove model"
+              >
+                <calcite-icon icon="x" scale="s" />
+              </button>
+            </div>
+          ))}
         </div>
-      ) : (
-        <div
-          className={joinClassNames("dropzone", ifcDragging && "is-dragging")}
-          role="button"
-          tabIndex={0}
-          aria-label="Choose or drop an IFC model"
-          onClick={() => ifcInputRef.current?.click()}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" || event.key === " ") {
-              event.preventDefault();
-              ifcInputRef.current?.click();
-            }
-          }}
-          onDragOver={(event) => {
-            event.preventDefault();
-            setIfcDragging(true);
-          }}
-          onDragLeave={() => setIfcDragging(false)}
-          onDrop={handleIfcDrop}
-        >
-          <span className="dropzone-icon">
-            <calcite-icon icon="upload" scale="m" />
-          </span>
-          <span className="dropzone-title">
-            {ifcDragging ? "Release to attach the IFC model" : "Drop your IFC model here"}
-          </span>
-          <span className="dropzone-hint">
-            {" "}or <u>browse files</u> · .ifc up to {limitMb} MB
-          </span>
-        </div>
-      )}
+      ) : null}
 
-      {/* IDS ruleset ------------------------------------------------- */}
+      <div
+        className={joinClassNames(
+          "dropzone",
+          models.length > 0 && "is-compact",
+          ifcDragging && "is-dragging",
+        )}
+        role="button"
+        tabIndex={0}
+        aria-label="Choose or drop one or more IFC models"
+        onClick={() => ifcInputRef.current?.click()}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            ifcInputRef.current?.click();
+          }
+        }}
+        onDragOver={(event) => {
+          event.preventDefault();
+          setIfcDragging(true);
+        }}
+        onDragLeave={() => setIfcDragging(false)}
+        onDrop={handleIfcDrop}
+      >
+        <span className="dropzone-icon">
+          <calcite-icon icon={models.length > 0 ? "plus" : "upload"} scale="m" />
+        </span>
+        {models.length > 0 ? (
+          <span className="dropzone-title">
+            {ifcDragging
+              ? "Release to attach more IFC models"
+              : "Add more IFC models · or browse files"}
+          </span>
+        ) : (
+          <>
+            <span className="dropzone-title">
+              {ifcDragging
+                ? "Release to attach the IFC model(s)"
+                : "Drop your IFC models here"}
+            </span>
+            <span className="dropzone-hint">
+              or <u>browse files</u> · 1 or more .ifc files, up to {limitMb} MB each
+            </span>
+          </>
+        )}
+      </div>
+
+      {/* Shared IDS ruleset ------------------------------------------ */}
       <input
         ref={idsInputRef}
         type="file"
@@ -240,7 +352,7 @@ export default function UploadPanel({
         </span>
         <span className="ids-copy">
           <span className="field-label">
-            IDS ruleset <em>optional</em>
+            IDS ruleset <em>optional{isFederated ? " · shared" : ""}</em>
           </span>
           {idsFile ? (
             <span className="ids-name" title={idsFile.name}>
@@ -251,7 +363,13 @@ export default function UploadPanel({
           )}
         </span>
         {idsFile ? (
-          <button type="button" className="icon-button" onClick={clearIds} aria-label="Remove IDS ruleset" title="Remove ruleset">
+          <button
+            type="button"
+            className="icon-button"
+            onClick={clearIds}
+            aria-label="Remove IDS ruleset"
+            title="Remove ruleset"
+          >
             <calcite-icon icon="x" scale="s" />
           </button>
         ) : (
@@ -261,20 +379,37 @@ export default function UploadPanel({
         )}
       </div>
 
-      {/* Audit name -------------------------------------------------- */}
-      <label className="field">
-        <span className="field-label">
-          Audit name <em>optional</em>
-        </span>
-        <input
-          type="text"
-          className="text-input"
-          placeholder="e.g. Coordination cycle 04"
-          maxLength={200}
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-        />
-      </label>
+      {/* Expected EPSG + audit name ---------------------------------- */}
+      <div className="field-grid">
+        <label className="field">
+          <span className="field-label">
+            Expected EPSG <em>optional</em>
+          </span>
+          <input
+            type="text"
+            className="text-input"
+            placeholder="e.g. EPSG:26918"
+            maxLength={32}
+            spellCheck={false}
+            autoComplete="off"
+            value={expectedEpsg}
+            onChange={(event) => setExpectedEpsg(event.target.value)}
+          />
+        </label>
+        <label className="field">
+          <span className="field-label">
+            Audit name <em>optional</em>
+          </span>
+          <input
+            type="text"
+            className="text-input"
+            placeholder="e.g. Coordination cycle 04"
+            maxLength={200}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+          />
+        </label>
+      </div>
 
       {/* Clash sets -------------------------------------------------- */}
       <div className="clash-picker">
@@ -297,7 +432,11 @@ export default function UploadPanel({
             {clashSets.map((set) => {
               const checked = selectedClashSetIds.includes(set.id);
               return (
-                <label className={joinClassNames("clash-option", checked && "is-checked")} key={set.id} title={set.description || set.name}>
+                <label
+                  className={joinClassNames("clash-option", checked && "is-checked")}
+                  key={set.id}
+                  title={set.description || set.name}
+                >
                   <input
                     type="checkbox"
                     checked={checked}
@@ -349,15 +488,38 @@ export default function UploadPanel({
         width="full"
         iconStart="play"
         loading={busy}
-        disabled={busy || !file}
+        disabled={busy || models.length === 0}
         onClick={() => void handleSubmit()}
       >
-        {busy ? "Uploading model…" : "Run compatibility audit"}
+        {busy
+          ? "Starting audit…"
+          : isFederated
+            ? `Run federated audit (${models.length} models)`
+            : "Run compatibility audit"}
       </calcite-button>
+
+      <div className="upload-demo-row">
+        <button type="button" className="demo-button" onClick={() => void onDemo()} disabled={busy}>
+          <calcite-icon icon="play" scale="s" />
+          Run Demo Audit
+        </button>
+        <button
+          type="button"
+          className="demo-button demo-button-primary"
+          onClick={() => void onFederatedDemo()}
+          disabled={busy}
+        >
+          <calcite-icon icon="layers" scale="s" />
+          Run Federated Demo
+        </button>
+      </div>
 
       <p className="upload-footnote">
         <calcite-icon icon="information" scale="s" />
-        The worker runs IDS checks, clash detection and GLB conversion asynchronously.
+        <span>
+          The worker runs IDS checks, clash detection, georeferencing pre-flight and per-model GLB
+          conversion asynchronously.
+        </span>
       </p>
     </section>
   );

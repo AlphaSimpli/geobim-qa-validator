@@ -38,7 +38,8 @@ from app.services.scoring import BCF_PRIORITY_BY_SEVERITY, BCF_PRIORITY_ORDER
 
 TOPIC_TYPE_CLASH = "Clash"
 TOPIC_TYPE_IDS = "IDS Compliance"
-TOPIC_TYPES: tuple[str, ...] = (TOPIC_TYPE_CLASH, TOPIC_TYPE_IDS)
+TOPIC_TYPE_GEOREF = "Georeferencing"
+TOPIC_TYPES: tuple[str, ...] = (TOPIC_TYPE_CLASH, TOPIC_TYPE_IDS, TOPIC_TYPE_GEOREF)
 
 
 def _iso(value: Any) -> str:
@@ -80,7 +81,11 @@ def _priority(severity: int) -> str:
 
 def _topic_type(issue: Any) -> str:
     source = issue.source_type.value if isinstance(issue.source_type, IssueSource) else str(issue.source_type)
-    return TOPIC_TYPE_CLASH if source == IssueSource.CLASH.value else TOPIC_TYPE_IDS
+    if source == IssueSource.CLASH.value:
+        return TOPIC_TYPE_CLASH
+    if source == IssueSource.GEOREF.value:
+        return TOPIC_TYPE_GEOREF
+    return TOPIC_TYPE_IDS
 
 
 def _comment_text(entry: dict[str, Any]) -> str:
@@ -113,6 +118,39 @@ def _collect_users(issues: Sequence[Any], default_author: str) -> list[str]:
     return list(users.keys())
 
 
+def _model_provenance(issue: Any) -> list[str]:
+    """Describe which discipline file owns each side of a clash/IDS/georef issue."""
+
+    lines: list[str] = []
+    for side, name_attr, discipline_attr, guid_attr, element_attr in (
+        ("a", "model_a_name", "model_a_discipline", "ifc_global_id", "element_name"),
+        ("b", "model_b_name", "model_b_discipline", "related_global_id", "related_element_name"),
+    ):
+        model_name = getattr(issue, name_attr, None)
+        discipline = getattr(issue, discipline_attr, None)
+        guid = getattr(issue, guid_attr, None)
+        element = getattr(issue, element_attr, None)
+        if not any((model_name, discipline, guid)):
+            continue
+        model_bits: list[str] = []
+        if model_name:
+            model_bits.append(str(model_name))
+        if discipline is not None:
+            discipline_value = getattr(discipline, "value", discipline)
+            if discipline_value:
+                model_bits.append(f"discipline {discipline_value}")
+        line = f"Model {side.upper()}: {' · '.join(model_bits)}" if model_bits else f"Model {side.upper()}"
+        element_bits: list[str] = []
+        if element:
+            element_bits.append(str(element))
+        if guid:
+            element_bits.append(f"GlobalId {guid}")
+        if element_bits:
+            line += f" — element: {', '.join(element_bits)}"
+        lines.append(line)
+    return lines
+
+
 def _topic_description(issue: Any) -> str:
     provenance: list[str] = []
     if getattr(issue, "specification", None):
@@ -122,6 +160,7 @@ def _topic_description(issue: Any) -> str:
     if getattr(issue, "assignee", None):
         provenance.append(f"Assignee: {issue.assignee}")
     provenance.append(f"Severity: {issue.severity}/5 ({_priority(issue.severity)})")
+    provenance.extend(_model_provenance(issue))
     location = getattr(issue, "location", None)
     if isinstance(location, dict) and {"x", "y", "z"} <= set(location):
         provenance.append(

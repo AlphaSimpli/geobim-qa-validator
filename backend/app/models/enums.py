@@ -15,6 +15,25 @@ class AuditStatus(StrEnum):
 class IssueSource(StrEnum):
     IDS = "ids"
     CLASH = "clash"
+    GEOREF = "georef"
+
+
+class Discipline(StrEnum):
+    """BIM discipline of an uploaded model in a federated audit."""
+
+    ARCH = "ARCH"
+    STR = "STR"
+    MEP = "MEP"
+    SITE = "SITE"
+    OTHER = "OTHER"
+
+
+class GeorefStatus(StrEnum):
+    """Aggregate outcome of the georeferencing checks for an audit."""
+
+    PASS = "pass"
+    WARN = "warn"
+    FAIL = "fail"
 
 
 class IssueStatus(StrEnum):

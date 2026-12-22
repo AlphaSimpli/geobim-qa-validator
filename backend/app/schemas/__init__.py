@@ -11,6 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.models.enums import (
     AuditStatus,
     ClashMode,
+    Discipline,
+    GeorefStatus,
     IssueSource,
     IssueStatus,
     SourceMode,
@@ -131,6 +133,21 @@ class ClashRunSummary(BaseModel):
     unique_clashes: int = 0
 
 
+class ModelSummary(BaseModel):
+    id: str
+    filename: str
+    discipline: Discipline = Discipline.OTHER
+    ifc_schema: str = ""
+    length_unit: str = ""
+    element_count: int = 0
+    ids: IdsSummary | None = None
+    accuracy_pct: float | None = None
+    glb: GlbSummary | None = None
+    bounds_local: Bounds | None = None
+    bounds_global: Bounds | None = None
+    georeferenced: bool | None = None
+
+
 class AuditSummary(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -142,6 +159,27 @@ class AuditSummary(BaseModel):
     glb: GlbSummary | None = None
     ids: IdsSummary = Field(default_factory=IdsSummary)
     clash: ClashRunSummary = Field(default_factory=ClashRunSummary)
+    models: list[ModelSummary] = Field(default_factory=list)
+
+
+class AuditModelRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    filename: str
+    discipline: Discipline
+    ifc_schema: str = ""
+    length_unit: str = ""
+    element_count: int = 0
+    ids_filename: str | None = None
+    ids_summary: IdsSummary | None = None
+    accuracy_pct: float | None = None
+    glb_node_count: int = 0
+    glb_size_bytes: int = 0
+    bounds_local: Bounds | None = None
+    bounds_global: Bounds | None = None
+    geolocation: dict[str, Any] | None = None
+    created_at: datetime
 
 
 class IssueStats(BaseModel):
@@ -151,9 +189,42 @@ class IssueStats(BaseModel):
     critical_clashes: int = 0
     ids_issues: int = 0
     clash_issues: int = 0
+    georef_issues: int = 0
     by_severity: dict[str, int] = Field(default_factory=dict)
     by_status: dict[str, int] = Field(default_factory=dict)
     by_source: dict[str, int] = Field(default_factory=dict)
+
+
+class GeorefCounts(BaseModel):
+    warn: int = 0
+    fail: int = 0
+    total: int = 0
+
+
+class GeorefSummary(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    status: GeorefStatus | None = None
+    expected_epsg: str | None = None
+    counts: GeorefCounts = Field(default_factory=GeorefCounts)
+    model_count: int = 0
+    georeferenced_count: int = 0
+    all_georeferenced: bool = False
+    pairwise_ok: bool | None = None
+    error: str | None = None
+
+
+class GeorefReportRead(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    status: GeorefStatus
+    expected_epsg: str | None = None
+    tolerances: dict[str, float] = Field(default_factory=dict)
+    counts: GeorefCounts = Field(default_factory=GeorefCounts)
+    models: list[dict[str, Any]] = Field(default_factory=list)
+    checks: list[dict[str, Any]] = Field(default_factory=list)
+    pairwise: list[dict[str, Any]] = Field(default_factory=list)
+    error: str | None = None
 
 
 class AuditUrls(BaseModel):
@@ -186,7 +257,13 @@ class AuditRunRead(BaseModel):
     specs_total: int = 0
     specs_passed: int = 0
 
+    georef_status: GeorefStatus | None = None
+    georef_summary: GeorefSummary | None = None
+    georef_report: dict[str, Any] | None = None
+    expected_epsg: str | None = None
+
     summary: AuditSummary = Field(default_factory=AuditSummary)
+    models: list[AuditModelRead] = Field(default_factory=list)
     stats: IssueStats = Field(default_factory=IssueStats)
     urls: AuditUrls
 
@@ -235,6 +312,12 @@ class IssueRead(BaseModel):
     related_global_id: str | None = None
     related_ifc_class: str | None = None
     related_element_name: str | None = None
+    model_a_id: UUID | None = None
+    model_b_id: UUID | None = None
+    model_a_discipline: Discipline | None = None
+    model_b_discipline: Discipline | None = None
+    model_a_name: str | None = None
+    model_b_name: str | None = None
     specification: str | None = None
     requirement: str | None = None
     location: Vec3 | None = None

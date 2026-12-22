@@ -10,14 +10,18 @@ from __future__ import annotations
 
 import logging
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import ifcopenshell
+import ifcopenshell.util.selector
 from ifcclash.ifcclash import Clasher, ClashSettings
 
-from app.models.enums import ClashMode, IssueSource, IssueStatus, SourceMode
+from app.models.enums import ClashMode, Discipline, IssueSource, IssueStatus, SourceMode
 from app.schemas import ClashRunSummary, ClashSetRunSummary
+from app.services.ifc_model import list_model_elements
 from app.services.scoring import clash_severity, fingerprint
 
 logger = logging.getLogger(__name__)
@@ -58,6 +62,20 @@ class ClashRule:
     check_all: bool = True
 
 
+@dataclass(frozen=True)
+class ClashModel:
+    """One IFC file taking part in clash detection (federated or single)."""
+
+    ifc_path: Path
+    model_id: str | None = None
+    filename: str | None = None
+    discipline: Discipline | str | None = None
+
+    @property
+    def display_name(self) -> str:
+        return self.filename or self.ifc_path.name
+
+
 @dataclass
 class ClashRunResult:
     summary: ClashRunSummary = field(default_factory=ClashRunSummary)
@@ -91,14 +109,14 @@ def _source(rule: ClashRule, ifc_path: Path, mode: SourceMode, selector: str) ->
     return {"file": str(ifc_path), "mode": mode_value, "selector": chosen}
 
 
-def build_clash_set_dict(rule: ClashRule, ifc_path: Path) -> dict[str, Any]:
-    """Translate a :class:`ClashRule` into the dict IfcClash expects."""
-
+def _build_clash_set_dict(
+    rule: ClashRule, a_paths: Sequence[Path], b_paths: Sequence[Path]
+) -> dict[str, Any]:
     mode = ClashMode(rule.mode).value
     entry: dict[str, Any] = {
         "name": rule.name,
-        "a": [_source(rule, ifc_path, rule.source_mode_a, rule.selector_a)],
-        "b": [_source(rule, ifc_path, rule.source_mode_b, rule.selector_b)],
+        "a": [_source(rule, path, rule.source_mode_a, rule.selector_a) for path in a_paths],
+        "b": [_source(rule, path, rule.source_mode_b, rule.selector_b) for path in b_paths],
         "mode": mode,
     }
     if mode == ClashMode.COLLISION.value:
@@ -112,16 +130,85 @@ def build_clash_set_dict(rule: ClashRule, ifc_path: Path) -> dict[str, Any]:
     return entry
 
 
-def _run_single(rule: ClashRule, ifc_path: Path, workdir: Path) -> list[dict[str, Any]]:
+def build_clash_set_dict(rule: ClashRule, ifc_path: Path | Sequence[Path]) -> dict[str, Any]:
+    """Translate a :class:`ClashRule` into the dict IfcClash expects.
+
+    ``ifc_path`` may be a single path (legacy single-model call) or a sequence
+    of paths; IfcClash evaluates the rule across every source in ``a``/``b``.
+    """
+
+    paths = [Path(ifc_path)] if isinstance(ifc_path, str | Path) else [Path(path) for path in ifc_path]
+    return _build_clash_set_dict(rule, paths, paths)
+
+
+def _run_single(
+    rule: ClashRule, a_paths: Sequence[Path], b_paths: Sequence[Path], workdir: Path
+) -> list[dict[str, Any]]:
     settings = ClashSettings()
     # IfcClash is very chatty on its own logger; keep "ifcclash" at WARNING.
     settings.logger = logging.getLogger("ifcclash")
     settings.output = str(workdir / f"clashes-{rule.id[:8]}.json")
     clasher = Clasher(settings)
-    clasher.clash_sets = [build_clash_set_dict(rule, ifc_path)]
+    clasher.clash_sets = [_build_clash_set_dict(rule, a_paths, b_paths)]
     clasher.clash()
     raw = clasher.clash_sets[0].get("clashes") or {}
     return [value for value in raw.values() if isinstance(value, dict)]
+
+
+def _normalize_models(ifc_paths: Path | str | Sequence[Path | ClashModel]) -> list[ClashModel]:
+    if isinstance(ifc_paths, str | Path):
+        path = Path(ifc_paths)
+        return [ClashModel(ifc_path=path, filename=path.name)]
+    models: list[ClashModel] = []
+    for item in ifc_paths:
+        if isinstance(item, ClashModel):
+            models.append(item)
+        else:
+            path = Path(item)
+            models.append(ClashModel(ifc_path=path, filename=path.name))
+    return models
+
+
+def _matching_paths(
+    mode: SourceMode,
+    selector: str,
+    side: str,
+    models: Sequence[ClashModel],
+    ifc_cache: dict[Path, ifcopenshell.file | None],
+) -> tuple[list[Path], str | None]:
+    """Return only the model paths where the rule selector matches elements.
+
+    IfcClash asserts that every source produces at least one geometry; adding
+    a source with zero matches (common when a selector targets a discipline
+    absent from one file of a federation) would abort the whole clash set.
+    """
+
+    chosen = (selector or "").strip()
+    paths: list[Path] = []
+    for model in models:
+        if model.ifc_path not in ifc_cache:
+            try:
+                ifc_cache[model.ifc_path] = ifcopenshell.open(str(model.ifc_path))
+            except Exception:
+                ifc_cache[model.ifc_path] = None
+        ifc = ifc_cache[model.ifc_path]
+        if ifc is None:
+            raise RuntimeError(f"Could not open IFC file: {model.ifc_path}")
+        all_elements = set(list_model_elements(ifc))
+        try:
+            if mode is SourceMode.ALL or not chosen:
+                elements = all_elements
+            elif mode is SourceMode.EXCLUDE:
+                elements = all_elements - set(ifcopenshell.util.selector.filter_elements(ifc, chosen))
+            else:
+                elements = set(ifcopenshell.util.selector.filter_elements(ifc, chosen))
+        except Exception as exc:
+            return [], f"Invalid selector {selector!r} (mode {mode.value}) on side {side}: {exc}"
+        if elements:
+            paths.append(model.ifc_path)
+    if not paths:
+        return [], f"No elements matched selector {selector!r} (mode {mode.value}) on side {side}"
+    return paths, None
 
 
 def _round_point(point: Any) -> list[float] | None:
@@ -153,7 +240,26 @@ def _clash_title(winner: dict[str, Any], label_a: str, label_b: str) -> str:
     return title if len(title) <= 320 else title[:317] + "…"
 
 
-def _build_issue(occurrences: list[dict[str, Any]]) -> dict[str, Any]:
+def _model_identity(model: ClashModel | None) -> str | None:
+    if model is None:
+        return None
+    if model.model_id is not None:
+        return str(model.model_id)
+    return model.display_name
+
+
+def _discipline(value: Discipline | str | None) -> Discipline | None:
+    if value is None:
+        return None
+    if isinstance(value, Discipline):
+        return value
+    try:
+        return Discipline(str(value))
+    except ValueError:
+        return None
+
+
+def _build_issue(occurrences: list[dict[str, Any]], *, multi_model: bool) -> dict[str, Any]:
     def rank(occurrence: dict[str, Any]) -> tuple[int, int, float]:
         ratio = occurrence.get("ratio")
         return (
@@ -166,6 +272,12 @@ def _build_issue(occurrences: list[dict[str, Any]]) -> dict[str, Any]:
     # Primary element is side "a" of the winning (most severe) occurrence.
     guid_a = str(winner["a_global_id"])
     guid_b = str(winner["b_global_id"])
+    model_a: ClashModel | None = winner.get("model_a")
+    model_b: ClashModel | None = winner.get("model_b")
+    identity_a = _model_identity(model_a) or ""
+    identity_b = _model_identity(model_b) or ""
+    discipline_a = _discipline(model_a.discipline) if model_a is not None else None
+    discipline_b = _discipline(model_b.discipline) if model_b is not None else None
 
     mode = winner["mode"]
     label_a = _short_label(winner.get("a_name"), guid_a)
@@ -198,6 +310,12 @@ def _build_issue(occurrences: list[dict[str, Any]]) -> dict[str, Any]:
     points = _round_point(winner.get("p1"))
     points_2 = _round_point(winner.get("p2"))
     primary_mode_label = MODE_LABELS.get(mode, mode)
+    if multi_model:
+        fingerprint_value = fingerprint(
+            "clash", *sorted((f"{identity_a}:{guid_a}", f"{identity_b}:{guid_b}"))
+        )
+    else:
+        fingerprint_value = fingerprint("clash", *sorted((guid_a, guid_b)))
     details: dict[str, Any] = {
         "primary_mode": mode,
         "primary_mode_label": primary_mode_label,
@@ -223,11 +341,17 @@ def _build_issue(occurrences: list[dict[str, Any]]) -> dict[str, Any]:
             "global_id": guid_a,
             "ifc_class": winner.get("a_ifc_class"),
             "name": winner.get("a_name"),
+            "model_id": str(model_a.model_id) if model_a is not None and model_a.model_id else None,
+            "model_name": model_a.display_name if model_a is not None else None,
+            "discipline": discipline_a.value if discipline_a is not None else None,
         },
         "b": {
             "global_id": guid_b,
             "ifc_class": winner.get("b_ifc_class"),
             "name": winner.get("b_name"),
+            "model_id": str(model_b.model_id) if model_b is not None and model_b.model_id else None,
+            "model_name": model_b.display_name if model_b is not None else None,
+            "discipline": discipline_b.value if discipline_b is not None else None,
         },
         "severity_rationale": (
             "Hard clash (collision) is always critical"
@@ -238,7 +362,7 @@ def _build_issue(occurrences: list[dict[str, Any]]) -> dict[str, Any]:
 
     return {
         "source_type": IssueSource.CLASH,
-        "fingerprint": fingerprint("clash", *sorted((guid_a, guid_b))),
+        "fingerprint": fingerprint_value,
         "title": _clash_title(winner, label_a, label_b),
         "description": description,
         "severity": severity,
@@ -249,6 +373,12 @@ def _build_issue(occurrences: list[dict[str, Any]]) -> dict[str, Any]:
         "related_global_id": guid_b,
         "related_ifc_class": winner.get("b_ifc_class"),
         "related_element_name": label_b[:255],
+        "model_a_id": model_a.model_id if model_a is not None else None,
+        "model_a_discipline": discipline_a,
+        "model_a_name": model_a.display_name if model_a is not None else None,
+        "model_b_id": model_b.model_id if model_b is not None else None,
+        "model_b_discipline": discipline_b,
+        "model_b_name": model_b.display_name if model_b is not None else None,
         "specification": winner["clash_set_name"][:255],
         "requirement": f"{primary_mode_label} · {len(occurrences)} clash set(s)"[:255],
         "location": _point_dict(points),
@@ -259,14 +389,47 @@ def _build_issue(occurrences: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def run_clash_detection(ifc_path: Path, rules: list[ClashRule]) -> ClashRunResult:
-    """Run every clash rule against ``ifc_path`` and deduplicate the findings."""
+def run_clash_detection(
+    ifc_paths: Path | str | Sequence[Path | ClashModel], rules: list[ClashRule]
+) -> ClashRunResult:
+    """Run every clash rule across ``ifc_paths`` and deduplicate findings.
+
+    ``ifc_paths`` may be a single path (legacy single-model call) or a
+    sequence of paths / :class:`ClashModel` entries.  In federated mode every
+    rule is evaluated with all matching models in IfcClash's ``a`` / ``b``
+    source arrays, and findings carry model provenance.
+    """
 
     result = ClashRunResult()
-    if not rules:
+    models = _normalize_models(ifc_paths)
+    multi_model = len(models) > 1
+    if not rules or not models:
         return result
 
-    occurrences_by_pair: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    ifc_cache: dict[Path, ifcopenshell.file | None] = {}
+    guid_models: dict[str, list[ClashModel]] = {}
+    for model in models:
+        try:
+            ifc = ifcopenshell.open(str(model.ifc_path))
+        except Exception as exc:
+            raise RuntimeError(f"Could not open IFC file {model.ifc_path}: {exc}") from exc
+        ifc_cache[model.ifc_path] = ifc
+        for element in list_model_elements(ifc):
+            guid = str(getattr(element, "GlobalId", "") or "")
+            if guid:
+                guid_models.setdefault(guid, []).append(model)
+
+    def resolve_model(guid: str, side_paths: Sequence[Path]) -> ClashModel | None:
+        candidates = guid_models.get(guid, [])
+        if not candidates:
+            return None
+        side_set = set(side_paths)
+        for candidate in candidates:
+            if candidate.ifc_path in side_set:
+                return candidate
+        return candidates[0]
+
+    occurrences_by_pair: dict[tuple[tuple[str, str], tuple[str, str]], list[dict[str, Any]]] = {}
     set_summaries: list[ClashSetRunSummary] = []
 
     with tempfile.TemporaryDirectory(prefix="geobim-clash-") as tmp:
@@ -274,8 +437,20 @@ def run_clash_detection(ifc_path: Path, rules: list[ClashRule]) -> ClashRunResul
         for rule in rules:
             mode = ClashMode(rule.mode)
             set_summary = ClashSetRunSummary(id=rule.id, name=rule.name, mode=mode.value)
+            a_paths, error_a = _matching_paths(rule.source_mode_a, rule.selector_a, "a", models, ifc_cache)
+            if error_a:
+                logger.warning("Clash set %r skipped: %s", rule.name, error_a)
+                set_summary.error = error_a[:500]
+                set_summaries.append(set_summary)
+                continue
+            b_paths, error_b = _matching_paths(rule.source_mode_b, rule.selector_b, "b", models, ifc_cache)
+            if error_b:
+                logger.warning("Clash set %r skipped: %s", rule.name, error_b)
+                set_summary.error = error_b[:500]
+                set_summaries.append(set_summary)
+                continue
             try:
-                raw_clashes = _run_single(rule, ifc_path, workdir)
+                raw_clashes = _run_single(rule, a_paths, b_paths, workdir)
             except Exception as exc:
                 logger.warning("Clash set %r failed: %s", rule.name, exc)
                 set_summary.error = f"{type(exc).__name__}: {exc}"[:500]
@@ -285,7 +460,12 @@ def run_clash_detection(ifc_path: Path, rules: list[ClashRule]) -> ClashRunResul
             set_summary.raw_clashes = len(raw_clashes)
             result.raw_clashes += len(raw_clashes)
             logger.info(
-                "Clash set %r (%s) produced %d raw result(s)", rule.name, mode.value, len(raw_clashes)
+                "Clash set %r (%s) produced %d raw result(s) across %d/%d source(s)",
+                rule.name,
+                mode.value,
+                len(raw_clashes),
+                len(a_paths),
+                len(b_paths),
             )
 
             for raw in raw_clashes:
@@ -298,6 +478,8 @@ def run_clash_detection(ifc_path: Path, rules: list[ClashRule]) -> ClashRunResul
                 severity = clash_severity(mode.value, distance=distance, clearance=clearance)
                 p1 = _round_point(raw.get("p1"))
                 p2 = _round_point(raw.get("p2"))
+                model_a = resolve_model(guid_a, a_paths)
+                model_b = resolve_model(guid_b, b_paths)
                 occurrence = {
                     "clash_set_id": rule.id,
                     "clash_set_name": rule.name,
@@ -317,8 +499,16 @@ def run_clash_detection(ifc_path: Path, rules: list[ClashRule]) -> ClashRunResul
                     "b_ifc_class": raw.get("b_ifc_class"),
                     "a_name": raw.get("a_name"),
                     "b_name": raw.get("b_name"),
+                    "model_a": model_a,
+                    "model_b": model_b,
                 }
-                pair_key = tuple(sorted((guid_a, guid_b)))
+                if multi_model:
+                    key_a = (_model_identity(model_a) or "", guid_a)
+                    key_b = (_model_identity(model_b) or "", guid_b)
+                else:
+                    key_a = ("", guid_a)
+                    key_b = ("", guid_b)
+                pair_key = tuple(sorted((key_a, key_b)))
                 occurrences_by_pair.setdefault(pair_key, []).append(occurrence)
 
             set_summaries.append(set_summary)
@@ -326,7 +516,7 @@ def run_clash_detection(ifc_path: Path, rules: list[ClashRule]) -> ClashRunResul
     issues: list[dict[str, Any]] = []
     kept_per_set: dict[str, int] = {}
     for occurrences in occurrences_by_pair.values():
-        issue = _build_issue(occurrences)
+        issue = _build_issue(occurrences, multi_model=multi_model)
         issues.append(issue)
         for set_id in {o["clash_set_id"] for o in occurrences}:
             kept_per_set[set_id] = kept_per_set.get(set_id, 0) + 1
@@ -352,6 +542,7 @@ def run_clash_detection(ifc_path: Path, rules: list[ClashRule]) -> ClashRunResul
 
 
 __all__ = [
+    "ClashModel",
     "ClashRule",
     "ClashRunResult",
     "build_clash_set_dict",

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Camera from "@arcgis/core/Camera.js";
 import Graphic from "@arcgis/core/Graphic.js";
 import Ground from "@arcgis/core/Ground.js";
@@ -13,13 +13,16 @@ import type SceneView from "@arcgis/core/views/SceneView.js";
 import { setAssetPath as setMapAssetPath } from "@arcgis/map-components";
 import "@arcgis/map-components/components/arcgis-scene";
 import type { ArcgisScene } from "@arcgis/map-components/components/arcgis-scene/customElement";
-import { auditSceneUrl } from "../api/client";
-import { severityLabel } from "../lib/format";
+import { auditModelSceneUrl, auditSceneUrl } from "../api/client";
+import { DISCIPLINE_LABELS, DISCIPLINE_ORDER, severityLabel } from "../lib/format";
 import {
   ABOVE_GROUND_OPACITY,
+  clamp,
   computeCameraPose,
   createMarkerSymbol,
   createSiteGrid,
+  DISCIPLINE_TINTS,
+  disciplineTintColor,
   ELEMENT_HIGHLIGHT_COLOR,
   FALLBACK_SCENE,
   GROUND_SURFACE_RGB,
@@ -30,7 +33,7 @@ import {
   UNDERGROUND_GROUND_OPACITY,
   type CameraPose,
 } from "../lib/scene";
-import type { AuditRun, Issue, SceneInfo } from "../types/api";
+import type { AuditRun, Discipline, Issue, SceneInfo } from "../types/api";
 
 setMapAssetPath("/arcgis-map-assets");
 
@@ -45,6 +48,20 @@ interface CameraReadout {
   heading: number;
   tilt: number;
   zoom: number;
+}
+
+interface LayerSource {
+  key: string;
+  modelId: string | null;
+  filename: string;
+  discipline: Discipline;
+  url: string;
+}
+
+interface ModelLayerEntry {
+  source: LayerSource;
+  layer: GraphicsLayer;
+  mesh: Mesh;
 }
 
 const SEVERITY_LEGEND = [5, 4, 3, 2, 1];
@@ -63,11 +80,6 @@ function cameraFromPose(pose: CameraPose): Camera {
   });
 }
 
-interface MaterialBackup {
-  component: MeshComponent;
-  material: MeshComponent["material"];
-}
-
 /**
  * Imperatively hosted ArcGIS SceneView.
  *
@@ -81,35 +93,104 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
   const mapRef = useRef<ArcgisMap | null>(null);
   const groundRef = useRef<Ground | null>(null);
   const markersRef = useRef<GraphicsLayer | null>(null);
-  const meshRef = useRef<Mesh | null>(null);
-  const materialBackupsRef = useRef<MaterialBackup[]>([]);
+  const layerEntriesRef = useRef<ModelLayerEntry[]>([]);
+  const highlightMapRef = useRef<Map<MeshComponent, string>>(new Map());
   const onSelectRef = useRef(onSelectIssue);
 
   const scene: SceneInfo = audit.summary.scene ?? FALLBACK_SCENE;
   const bounds = audit.summary.model_bounds ?? null;
-  const sceneUrl = audit.urls.model_glb ?? auditSceneUrl(audit.id);
+  const sceneReady = audit.status === "succeeded";
+  const models = audit.models ?? [];
+  // Stable identity of `audit.models` so polling while queued/running does not
+  // rebuild the scene on every tick.
+  const modelsKey = models.map((model) => `${model.id}:${model.discipline}:${model.filename}`).join("|");
+
+  const layerSources = useMemo<LayerSource[]>(() => {
+    const auditModels = audit.models ?? [];
+    if (auditModels.length > 0) {
+      return auditModels.map((model) => ({
+        key: model.id,
+        modelId: model.id,
+        filename: model.filename,
+        discipline: model.discipline ?? "OTHER",
+        url: auditModelSceneUrl(audit.id, model.id),
+      }));
+    }
+    // Legacy single-model audits (or v0.1 payloads without a `models` array).
+    return [
+      {
+        key: "legacy",
+        modelId: null,
+        filename: audit.original_filename,
+        discipline: "OTHER",
+        url: audit.urls.model_glb ?? auditSceneUrl(audit.id),
+      },
+    ];
+    // `modelsKey` captures the stable content of `audit.models` across polls.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [audit.id, audit.original_filename, audit.urls.model_glb, modelsKey]);
+
+  const availableDisciplines = useMemo<Discipline[]>(() => {
+    const present = new Set(layerSources.map((source) => source.discipline));
+    return DISCIPLINE_ORDER.filter((discipline) => present.has(discipline));
+  }, [layerSources]);
 
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
+  const [loadWarning, setLoadWarning] = useState<string | null>(null);
   const [viewTick, setViewTick] = useState(0);
-  const [meshTick, setMeshTick] = useState(0);
+  const [layersTick, setLayersTick] = useState(0);
   const [retryKey, setRetryKey] = useState(0);
   const [underground, setUnderground] = useState(false);
   const [groundOpacity, setGroundOpacity] = useState(ABOVE_GROUND_OPACITY * 100);
   const [cameraInfo, setCameraInfo] = useState<CameraReadout | null>(null);
+  const [layersOpen, setLayersOpen] = useState(false);
+  const [disciplineVisible, setDisciplineVisible] = useState<Partial<Record<Discipline, boolean>>>({});
+  const [disciplineOpacity, setDisciplineOpacity] = useState<Partial<Record<Discipline, number>>>({});
 
   // Latest callbacks/state for imperative ArcGIS handlers.
   const undergroundRef = useRef(underground);
   undergroundRef.current = underground;
   const opacityRef = useRef(groundOpacity);
   opacityRef.current = groundOpacity;
+  const visibleRef = useRef(disciplineVisible);
+  visibleRef.current = disciplineVisible;
+  const layerOpacityRef = useRef(disciplineOpacity);
+  layerOpacityRef.current = disciplineOpacity;
 
   useEffect(() => {
     onSelectRef.current = onSelectIssue;
   }, [onSelectIssue]);
 
+  /**
+   * Re-apply discipline tint/opacity and GlobalId highlights across every
+   * loaded model layer. Highlighted components ignore the layer opacity so a
+   * selected element stays readable even when its discipline is faded.
+   */
+  const applyLayerAppearance = useCallback(() => {
+    const visible = visibleRef.current;
+    const opacity = layerOpacityRef.current;
+    const highlights = highlightMapRef.current;
+    for (const entry of layerEntriesRef.current) {
+      const isVisible = visible[entry.source.discipline] ?? true;
+      const alpha = clamp((opacity[entry.source.discipline] ?? 100) / 100, 0, 1);
+      if (entry.layer.visible !== isVisible) entry.layer.visible = isVisible;
+      for (const component of entry.mesh.components ?? []) {
+        const highlightColor = highlights.get(component);
+        if (highlightColor) {
+          component.material = { color: highlightColor, roughness: 0.4, metallic: 0.1 };
+        } else {
+          component.material = {
+            color: disciplineTintColor(entry.source.discipline, alpha),
+            alphaMode: alpha < 0.999 ? "blend" : "opaque",
+          };
+        }
+      }
+    }
+  }, []);
+
   /* ---------------------------------------------------------------- */
-  /* Mount: build map, grid, camera, GLB mesh                          */
+  /* Mount: build map, grid, camera, per-model GLB layers              */
   /* ---------------------------------------------------------------- */
   useEffect(() => {
     const host = hostRef.current;
@@ -119,11 +200,12 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
     let view: SceneView | null = null;
     const handles: Array<{ remove: () => void }> = [];
 
-    setStatus("loading");
+    setStatus(sceneReady ? "loading" : "ready");
     setError(null);
+    setLoadWarning(null);
     setCameraInfo(null);
-    meshRef.current = null;
-    materialBackupsRef.current = [];
+    layerEntriesRef.current = [];
+    highlightMapRef.current = new Map();
 
     const aspectOf = () => {
       const rect = host.getBoundingClientRect();
@@ -139,10 +221,16 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
       (ground as Ground & { undergroundColor: unknown }).undergroundColor = GROUND_UNDERGROUND_RGB;
       const basemap = new Basemap({ baseLayers: [], title: "Site grid" });
       const siteLayer = new GraphicsLayer({ id: "site-grid", elevationInfo: { mode: "absolute-height" } });
-      const meshLayer = new GraphicsLayer({ id: "model-mesh" });
+      const modelLayers = layerSources.map(
+        (source) =>
+          new GraphicsLayer({
+            id: `model-${source.key}`,
+            title: `${source.discipline} — ${source.filename}`,
+          }),
+      );
       const markersLayer = new GraphicsLayer({ id: "issue-markers" });
       const map = new ArcgisMap({ basemap, ground });
-      map.addMany([siteLayer, meshLayer, markersLayer]);
+      map.addMany([siteLayer, ...modelLayers, markersLayer]);
       for (const graphic of createSiteGrid(scene, bounds)) siteLayer.add(graphic);
 
       host.map = map;
@@ -229,18 +317,67 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
         }) as unknown as { remove: () => void },
       );
 
-      // Stream the GUID-named GLB and place it at the site origin.
-      const originPoint = localToPoint(scene, 0, 0, 0);
-      const mesh = await meshUtils.createFromGLTF(originPoint, sceneUrl, {
-        vertexSpace: "local",
-        unit: "meters",
-      });
-      if (disposed) return;
-      meshRef.current = mesh;
-      meshLayer.add(new Graphic({ geometry: mesh, attributes: { role: "model" } }));
-      await view.whenLayerView(meshLayer).catch(() => undefined);
-      if (disposed) return;
-      setMeshTick((tick) => tick + 1);
+      if (sceneReady) {
+        // GLB endpoints are intentionally unavailable (409) until the audit
+        // succeeds, so layers are only streamed once the audit has completed.
+        const originPoint = localToPoint(scene, 0, 0, 0);
+        const settled = await Promise.allSettled(
+          layerSources.map(async (source, index) => {
+            const mesh = await meshUtils.createFromGLTF(originPoint, source.url, {
+              vertexSpace: "local",
+              unit: "meters",
+            });
+            if (disposed) return null;
+            for (const component of mesh.components ?? []) {
+              component.material = {
+                color: disciplineTintColor(source.discipline, 1),
+                alphaMode: "opaque",
+              };
+            }
+            const layer = modelLayers[index];
+            layer.add(
+              new Graphic({
+                geometry: mesh,
+                attributes: {
+                  role: "model",
+                  modelId: source.modelId,
+                  discipline: source.discipline,
+                },
+              }),
+            );
+            return { source, layer, mesh } satisfies ModelLayerEntry;
+          }),
+        );
+        if (disposed) return;
+
+        const entries: ModelLayerEntry[] = [];
+        const failures: string[] = [];
+        settled.forEach((result, index) => {
+          if (result.status === "fulfilled") {
+            if (result.value) entries.push(result.value);
+          } else {
+            const reason: unknown = result.reason;
+            failures.push(
+              `${layerSources[index].filename}: ${reason instanceof Error ? reason.message : String(reason)}`,
+            );
+          }
+        });
+        if (entries.length === 0 && layerSources.length > 0) {
+          throw new Error(failures[0] ?? "Model layers could not be loaded.");
+        }
+        layerEntriesRef.current = entries;
+        if (failures.length > 0) {
+          setLoadWarning(
+            `${failures.length} of ${layerSources.length} model layer(s) failed to load — ${failures[0]}`,
+          );
+        }
+        await Promise.all(
+          entries.map((entry) => view?.whenLayerView(entry.layer).catch(() => undefined)),
+        );
+        if (disposed) return;
+        applyLayerAppearance();
+        setLayersTick((tick) => tick + 1);
+      }
       setStatus("ready");
     })().catch((err: unknown) => {
       if (disposed) return;
@@ -274,12 +411,20 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
       mapRef.current = null;
       groundRef.current = null;
       markersRef.current = null;
-      meshRef.current = null;
-      materialBackupsRef.current = [];
+      layerEntriesRef.current = [];
+      highlightMapRef.current = new Map();
     };
-    // The canvas is keyed per audit; retryKey forces a clean re-initialisation.
+    // The canvas is keyed per audit; `sceneReady` flips once when the audit
+    // succeeds and rebuilds the view with the per-model GLB layers.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [retryKey, audit.id, sceneUrl]);
+  }, [retryKey, audit.id, sceneReady, layerSources]);
+
+  /* ---------------------------------------------------------------- */
+  /* Discipline visibility / opacity                                   */
+  /* ---------------------------------------------------------------- */
+  useEffect(() => {
+    applyLayerAppearance();
+  }, [disciplineVisible, disciplineOpacity, layersTick, viewTick, applyLayerAppearance]);
 
   /* ---------------------------------------------------------------- */
   /* Ground opacity                                                    */
@@ -287,7 +432,7 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
   useEffect(() => {
     const ground = groundRef.current;
     if (!ground) return;
-    ground.opacity = Math.min(1, Math.max(0, groundOpacity / 100));
+    ground.opacity = clamp(groundOpacity / 100, 0, 1);
   }, [groundOpacity, viewTick]);
 
   /* ---------------------------------------------------------------- */
@@ -339,6 +484,14 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
     }
   };
 
+  const toggleDiscipline = (discipline: Discipline, visible: boolean) => {
+    setDisciplineVisible((current) => ({ ...current, [discipline]: visible }));
+  };
+
+  const changeDisciplineOpacity = (discipline: Discipline, value: number) => {
+    setDisciplineOpacity((current) => ({ ...current, [discipline]: value }));
+  };
+
   /* ---------------------------------------------------------------- */
   /* Issue markers                                                     */
   /* ---------------------------------------------------------------- */
@@ -368,39 +521,41 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
   }, [issues, selectedIssueId, scene, viewTick]);
 
   /* ---------------------------------------------------------------- */
-  /* Element highlight (selected issue -> mesh component)              */
+  /* Element highlight (selected issue -> mesh component, all layers)  */
   /* ---------------------------------------------------------------- */
   useEffect(() => {
-    const mesh = meshRef.current;
-    const backups = materialBackupsRef.current;
-    for (const backup of backups) {
-      backup.component.material = backup.material;
+    const highlights = new Map<MeshComponent, string>();
+    if (selectedIssueId) {
+      const issue = issues.find((candidate) => candidate.id === selectedIssueId);
+      if (issue) {
+        const paint = (globalId: string | null, color: string) => {
+          if (!globalId) return;
+          // Highlight every matching component across all loaded layers so
+          // federated models sharing a GlobalId light up consistently.
+          for (const entry of layerEntriesRef.current) {
+            for (const component of entry.mesh.components ?? []) {
+              if (component.name === globalId && !highlights.has(component)) {
+                highlights.set(component, color);
+              }
+            }
+          }
+        };
+        paint(issue.ifc_global_id, ELEMENT_HIGHLIGHT_COLOR);
+        paint(issue.related_global_id, RELATED_HIGHLIGHT_COLOR);
+      }
     }
-    materialBackupsRef.current = [];
-    if (!mesh || !selectedIssueId) return;
-    const issue = issues.find((candidate) => candidate.id === selectedIssueId);
-    if (!issue) return;
-    const components = mesh.components ?? [];
-    const paint = (globalId: string | null, color: string) => {
-      if (!globalId) return;
-      const component = components.find(
-        (candidate: MeshComponent) =>
-          candidate.name === globalId &&
-          !materialBackupsRef.current.some((backup) => backup.component === candidate),
-      );
-      if (!component) return;
-      const original = component.material ?? null;
-      materialBackupsRef.current.push({ component, material: original });
-      component.material = { ...(original ?? {}), color, roughness: 0.4, metallic: 0.1 };
-    };
-    paint(issue.ifc_global_id, ELEMENT_HIGHLIGHT_COLOR);
-    paint(issue.related_global_id, RELATED_HIGHLIGHT_COLOR);
-  }, [issues, selectedIssueId, meshTick, viewTick]);
+    highlightMapRef.current = highlights;
+    applyLayerAppearance();
+  }, [issues, selectedIssueId, layersTick, viewTick, applyLayerAppearance]);
 
   const originLabel = scene.origin_label || "Site origin";
   const latText = `${Math.abs(scene.origin_lat).toFixed(4)}° ${scene.origin_lat >= 0 ? "N" : "S"}`;
   const lonText = `${Math.abs(scene.origin_lon).toFixed(4)}° ${scene.origin_lon >= 0 ? "E" : "W"}`;
   const glbNodes = audit.summary.glb?.node_count ?? audit.summary.elements.length;
+  const visibleDisciplineCount = availableDisciplines.filter(
+    (discipline) => disciplineVisible[discipline] ?? true,
+  ).length;
+  const pending = audit.status === "queued" || audit.status === "running";
 
   return (
     <div className={`scene-shell${underground ? " is-underground" : ""}`}>
@@ -408,7 +563,7 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
         key={retryKey}
         ref={hostRef}
         class="scene-canvas"
-        aria-label={`3D scene of ${audit.original_filename}`}
+        aria-label={`3D scene of ${audit.name}`}
       />
 
       {/* Top-left: model / site context */}
@@ -417,8 +572,8 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
           <calcite-icon icon="cube" scale="s" />
           <span>3D coordination view</span>
         </div>
-        <div className="scene-context-title" title={audit.original_filename}>
-          {audit.original_filename}
+        <div className="scene-context-title" title={audit.name}>
+          {audit.name}
         </div>
         <div className="scene-context-meta">
           <span className="scene-context-site">
@@ -429,13 +584,104 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
             {latText} · {lonText}
           </span>
           <span className="scene-context-tag">
+            {layerSources.length > 1 ? `${layerSources.length} models · ` : ""}
             {audit.summary.ifc_schema} · {glbNodes} elements
           </span>
         </div>
+        {loadWarning ? (
+          <div className="scene-warning" role="status">
+            <calcite-icon icon="exclamation-mark-triangle" scale="s" />
+            <span>{loadWarning}</span>
+          </div>
+        ) : null}
       </div>
 
-      {/* Top-right: view controls */}
+      {/* Top-right: layers + view controls */}
       <div className="scene-hud scene-controls" role="group" aria-label="Scene view controls">
+        {layerSources.length > 0 ? (
+          <div className="scene-layers">
+            <button
+              type="button"
+              className="scene-layers-toggle"
+              aria-expanded={layersOpen}
+              aria-controls="scene-layers-panel"
+              onClick={() => setLayersOpen((open) => !open)}
+            >
+              <span className="scene-control-label">
+                <calcite-icon icon="layers" scale="s" />
+                Layers
+              </span>
+              <span className="scene-layers-summary">
+                {visibleDisciplineCount}/{availableDisciplines.length} visible
+                <calcite-icon icon={layersOpen ? "chevron-up" : "chevron-down"} scale="s" />
+              </span>
+            </button>
+            {layersOpen ? (
+              <div className="scene-layers-panel" id="scene-layers-panel">
+                {availableDisciplines.map((discipline) => {
+                  const visible = disciplineVisible[discipline] ?? true;
+                  const opacity = disciplineOpacity[discipline] ?? 100;
+                  const members = layerSources.filter(
+                    (source) => source.discipline === discipline,
+                  );
+                  const memberLabel =
+                    members.length > 1
+                      ? `${members.length} models`
+                      : (members[0]?.filename ?? "");
+                  return (
+                    <div
+                      className={`scene-layer-row${visible ? "" : " is-hidden"}`}
+                      key={discipline}
+                    >
+                      <div className="scene-layer-head">
+                        <label className="scene-layer-check">
+                          <input
+                            type="checkbox"
+                            checked={visible}
+                            onChange={(event) => toggleDiscipline(discipline, event.target.checked)}
+                          />
+                          <i
+                            className="scene-layer-swatch"
+                            style={{ background: DISCIPLINE_TINTS[discipline].hex }}
+                            aria-hidden="true"
+                          />
+                          <span className="scene-layer-name">
+                            {discipline}
+                            <em>{DISCIPLINE_LABELS[discipline]}</em>
+                          </span>
+                        </label>
+                        <span className="scene-layer-value">{Math.round(opacity)}%</span>
+                      </div>
+                      {memberLabel ? (
+                        <div
+                          className="scene-layer-files"
+                          title={members.map((member) => member.filename).join(", ")}
+                        >
+                          {memberLabel}
+                        </div>
+                      ) : null}
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={5}
+                        value={Math.round(opacity)}
+                        disabled={!visible}
+                        aria-label={`${discipline} layer opacity`}
+                        className="range-input"
+                        style={{ ["--range-progress" as string]: `${Math.round(opacity)}%` }}
+                        onChange={(event) =>
+                          changeDisciplineOpacity(discipline, Number(event.target.value))
+                        }
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         <div className="scene-control-toggle">
           <div className="scene-control-copy">
             <span className="scene-control-label">
@@ -502,20 +748,54 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
         )}
       </div>
 
-      {underground && status === "ready" ? (
+      {underground && status === "ready" && !pending ? (
         <div className="scene-underground-flag">
           <calcite-icon icon="view-hide" scale="s" />
           Below ground plane
         </div>
       ) : null}
 
-      {status === "loading" ? (
+      {pending ? (
+        <div className="scene-overlay is-pending" role="status" aria-live="polite">
+          <div className="scene-overlay-card">
+            <calcite-loader inline scale="m" />
+            <div>
+              <div className="scene-overlay-title">
+                {audit.status === "queued" ? "Audit queued" : "Audit running"}
+              </div>
+              <div className="scene-overlay-text">
+                {audit.stage
+                  ? `${audit.stage} · ${audit.progress}% — 3D layers will load when the audit completes.`
+                  : "3D layers will load when the audit completes."}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {status === "loading" && sceneReady ? (
         <div className="scene-overlay" role="status" aria-live="polite">
           <div className="scene-overlay-card">
             <calcite-loader inline scale="m" />
             <div>
               <div className="scene-overlay-title">Building the 3D scene</div>
-              <div className="scene-overlay-text">Streaming the GUID-named GLB model…</div>
+              <div className="scene-overlay-text">
+                Streaming {layerSources.length > 1 ? `${layerSources.length} discipline GLB layers` : "the GUID-named GLB model"}…
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {audit.status === "failed" && status !== "error" ? (
+        <div className="scene-overlay is-failed" role="alert">
+          <div className="scene-overlay-card is-error">
+            <calcite-icon icon="exclamation-mark-triangle" scale="l" />
+            <div>
+              <div className="scene-overlay-title">Audit failed</div>
+              <div className="scene-overlay-text">
+                {audit.error_message ?? "No 3D scene is available for this audit."}
+              </div>
             </div>
           </div>
         </div>

@@ -10,10 +10,16 @@ import ifcopenshell
 import pytest
 from bcf.v3.bcfxml import BcfXml
 
-from app.models.enums import ClashMode, IssueSource, IssueStatus, SourceMode
+from app.models.enums import ClashMode, Discipline, IssueSource, IssueStatus, SourceMode
 from app.services.bcf_exporter import build_bcf_archive
 from app.services.clash_defaults import default_clash_set_definitions
-from app.services.clash_engine import ClashRule, rule_from_config, run_clash_detection
+from app.services.clash_engine import (
+    ClashModel,
+    ClashRule,
+    build_clash_set_dict,
+    rule_from_config,
+    run_clash_detection,
+)
 from app.services.gltf_converter import (
     _align_mesh_names_with_nodes,
     convert_ifc_to_glb,
@@ -396,3 +402,77 @@ def test_bcf_archive_contains_topics_comments_and_viewpoints(tmp_path: Path) -> 
     assert ids_topic.topic.topic_status == "Unreviewed"
     assert len(ids_topic.topic.viewpoints.view_point) == 1
     assert ids_topic.topic.comments is None
+
+
+# ---------------------------------------------------------------------------
+# Federated multi-model clash detection
+# ---------------------------------------------------------------------------
+
+
+def test_build_clash_set_dict_spans_multiple_models(samples_dir: Path) -> None:
+    rule = next(item for item in _rules() if item.mode is ClashMode.COLLISION and "Architecture" in item.name)
+    arch = samples_dir / "federated_arch.ifc"
+    mep = samples_dir / "federated_mep.ifc"
+    clash_set = build_clash_set_dict(rule, [arch, mep])
+
+    assert clash_set["name"] == rule.name
+    assert clash_set["mode"] == "collision"
+    assert [source["file"] for source in clash_set["a"]] == [str(arch), str(mep)]
+    assert [source["file"] for source in clash_set["b"]] == [str(arch), str(mep)]
+    assert all(source["mode"] == "i" for source in clash_set["a"] + clash_set["b"])
+    assert all(source["selector"] == rule.selector_a for source in clash_set["a"])
+    assert all(source["selector"] == rule.selector_b for source in clash_set["b"])
+
+    # Single-path calls remain backward compatible.
+    single = build_clash_set_dict(rule, arch)
+    assert [source["file"] for source in single["a"]] == [str(arch)]
+    assert [source["file"] for source in single["b"]] == [str(arch)]
+
+
+def test_multi_model_clash_detection_tags_model_provenance(samples_dir: Path) -> None:
+    models = [
+        ClashModel(
+            ifc_path=samples_dir / "federated_str.ifc",
+            model_id="model-str",
+            filename="federated_str.ifc",
+            discipline=Discipline.STR,
+        ),
+        ClashModel(
+            ifc_path=samples_dir / "federated_mep.ifc",
+            model_id="model-mep",
+            filename="federated_mep.ifc",
+            discipline="MEP",
+        ),
+    ]
+    result = run_clash_detection(models, _rules())
+
+    assert result.summary.unique_clashes == 3
+    assert len(result.issues) == 3
+    assert len({issue["fingerprint"] for issue in result.issues}) == 3
+    assert {issue["clash_mode"] for issue in result.issues} == {"collision", "clearance"}
+    assert [issue["severity"] for issue in result.issues] == sorted(
+        (issue["severity"] for issue in result.issues), reverse=True
+    )
+
+    for issue in result.issues:
+        assert issue["source_type"] == IssueSource.CLASH
+        assert issue["model_a_id"] == "model-str"
+        assert issue["model_b_id"] == "model-mep"
+        assert issue["model_a_discipline"] == Discipline.STR
+        assert issue["model_b_discipline"] == Discipline.MEP
+        assert issue["model_a_name"] == "federated_str.ifc"
+        assert issue["model_b_name"] == "federated_mep.ifc"
+        assert issue["details"]["a"]["model_id"] == "model-str"
+        assert issue["details"]["a"]["discipline"] == "STR"
+        assert issue["details"]["b"]["model_id"] == "model-mep"
+        assert issue["details"]["b"]["discipline"] == "MEP"
+        assert issue["ifc_class"] in {"IfcBeam", "IfcFooting"}
+        assert issue["related_ifc_class"] in {"IfcPipeSegment", "IfcDuctSegment"}
+
+    hard = [issue for issue in result.issues if issue["clash_mode"] == "collision"]
+    clearance = [issue for issue in result.issues if issue["clash_mode"] == "clearance"]
+    assert len(hard) == 2 and all(issue["severity"] == 5 for issue in hard)
+    assert all(issue["related_ifc_class"] == "IfcPipeSegment" for issue in hard)
+    assert len(clearance) == 1 and clearance[0]["severity"] == 4
+    assert clearance[0]["related_ifc_class"] == "IfcDuctSegment"
+    assert clearance[0]["details"]["required_clearance"] == pytest.approx(0.1)

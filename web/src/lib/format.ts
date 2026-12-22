@@ -1,6 +1,9 @@
 import type {
   ClashIssueDetails,
   ClashMode,
+  Discipline,
+  GeorefIssueDetails,
+  GeorefStatus,
   IdsIssueDetails,
   Issue,
   IssueSource,
@@ -68,7 +71,63 @@ export const SOURCE_MODE_LABELS: Record<SourceMode, string> = {
 export const SOURCE_LABELS: Record<IssueSource, string> = {
   ids: "IDS",
   clash: "Clash",
+  georef: "Georef",
 };
+
+export const DISCIPLINE_ORDER: Discipline[] = ["ARCH", "STR", "MEP", "SITE", "OTHER"];
+
+export const DISCIPLINE_LABELS: Record<Discipline, string> = {
+  ARCH: "Architecture",
+  STR: "Structure",
+  MEP: "MEP",
+  SITE: "Site / Civil",
+  OTHER: "Other",
+};
+
+export const GEOREF_STATUS_LABELS: Record<GeorefStatus, string> = {
+  pass: "PASS",
+  warn: "WARN",
+  fail: "FAIL",
+};
+
+/** Guess a BIM discipline from an IFC filename (e.g. `federated_str.ifc` → STR). */
+export function detectDiscipline(filename: string): Discipline {
+  const stem = filename.replace(/\.[^.]+$/, "").toLowerCase();
+  const tokens = stem.split(/[^a-z0-9]+/).filter(Boolean);
+  const has = (predicate: (token: string) => boolean) => tokens.some(predicate);
+  if (
+    has(
+      (token) =>
+        token === "mep" ||
+        token.startsWith("hvac") ||
+        token.startsWith("plumb") ||
+        token.startsWith("mechanic") ||
+        token.startsWith("electr") ||
+        token === "elec" ||
+        token.startsWith("pipe") ||
+        token.startsWith("duct"),
+    )
+  ) {
+    return "MEP";
+  }
+  if (has((token) => token === "str" || token.startsWith("struct"))) return "STR";
+  if (
+    has(
+      (token) =>
+        token === "site" ||
+        token === "sites" ||
+        token.startsWith("civil") ||
+        token.startsWith("landscape") ||
+        token.startsWith("grading") ||
+        token.startsWith("road") ||
+        token.startsWith("infrastruct"),
+    )
+  ) {
+    return "SITE";
+  }
+  if (has((token) => token === "arch" || token.startsWith("architect"))) return "ARCH";
+  return "OTHER";
+}
 
 export const STATUS_TONES: Record<IssueStatus, string> = {
   unreviewed: "neutral",
@@ -125,6 +184,11 @@ export function isIdsDetails(details: Issue["details"]): details is IdsIssueDeta
   return typeof (details as IdsIssueDetails).facet_type === "string";
 }
 
+export function isGeorefDetails(details: Issue["details"]): details is GeorefIssueDetails {
+  const candidate = details as GeorefIssueDetails;
+  return typeof candidate.code === "string" && Array.isArray(candidate.model_ids);
+}
+
 /* ------------------------------------------------------------------ */
 /* Number / date formatting                                            */
 /* ------------------------------------------------------------------ */
@@ -140,6 +204,24 @@ export function formatPercent(value: number | null | undefined, digits = 1): str
 export function formatMeters(value: number | null | undefined, digits = 3): string {
   if (value === null || value === undefined || Number.isNaN(value)) return "—";
   return `${value.toFixed(digits)} m`;
+}
+
+export function formatNumber(value: number | null | undefined, digits = 3): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  return value.toLocaleString("en-US", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: digits,
+  });
+}
+
+export function formatArea(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  return `${value.toLocaleString("en-US", { maximumFractionDigits: 2 })} m²`;
+}
+
+export function formatVolume(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  return `${value.toLocaleString("en-US", { maximumFractionDigits: 2 })} m³`;
 }
 
 /** Distance in millimetres below 1 m, metres above. */

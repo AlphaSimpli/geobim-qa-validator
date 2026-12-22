@@ -110,7 +110,7 @@ def list_issues(
         description="unreviewed|in_review|resolved|exception|false_positive",
     ),
     severity: list[str] | None = Query(None, description="1-5; repeat or comma-separate"),
-    source_type: list[str] | None = Query(None, description="ids|clash"),
+    source_type: list[str] | None = Query(None, description="ids|clash|georef"),
     search: str | None = Query(None, max_length=200),
     sort: SortOption = Query("severity_desc"),
     limit: int = Query(100, ge=1, le=500),

@@ -31,7 +31,7 @@ from sqlalchemy import delete  # noqa: E402
 
 from app.core.db import Base, SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models.audit import AuditRun, ClashSetConfig, Issue  # noqa: E402
+from app.models.audit import AuditModel, AuditRun, ClashSetConfig, Issue  # noqa: E402
 from app.services.clash_defaults import seed_default_clash_sets  # noqa: E402
 
 
@@ -55,6 +55,7 @@ def _clean_state(client: TestClient) -> Iterator[None]:
 
     with SessionLocal() as db:
         db.execute(delete(Issue))
+        db.execute(delete(AuditModel))
         db.execute(delete(AuditRun))
         db.execute(delete(ClashSetConfig))
         db.commit()

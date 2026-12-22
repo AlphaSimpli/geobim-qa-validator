@@ -161,7 +161,9 @@ def compute_issue_stats(session: Session, audit_run_id: uuid.UUID) -> IssueStats
 
     by_severity = {str(level): 0 for level in range(1, 6)}
     by_status = {status.value: 0 for status in IssueStatus}
-    by_source = {source.value: 0 for source in IssueSource}
+    # Keep the legacy single-model keys always present; newer sources (georef)
+    # only appear when the audit actually contains findings from them.
+    by_source = {IssueSource.IDS.value: 0, IssueSource.CLASH.value: 0}
     total = 0
     open_issues = 0
     critical_clashes = 0
@@ -170,7 +172,8 @@ def compute_issue_stats(session: Session, audit_run_id: uuid.UUID) -> IssueStats
         total += count
         by_severity[str(severity)] = by_severity.get(str(severity), 0) + count
         by_status[status.value] = by_status.get(status.value, 0) + count
-        by_source[source.value] = by_source.get(source.value, 0) + count
+        source_value = source.value if isinstance(source, IssueSource) else str(source)
+        by_source[source_value] = by_source.get(source_value, 0) + count
         if status in OPEN_STATUSES:
             open_issues += count
             if source == IssueSource.CLASH and severity >= 4:
@@ -183,6 +186,7 @@ def compute_issue_stats(session: Session, audit_run_id: uuid.UUID) -> IssueStats
         critical_clashes=critical_clashes,
         ids_issues=by_source.get(IssueSource.IDS.value, 0),
         clash_issues=by_source.get(IssueSource.CLASH.value, 0),
+        georef_issues=by_source.get(IssueSource.GEOREF.value, 0),
         by_severity=by_severity,
         by_status=by_status,
         by_source=by_source,

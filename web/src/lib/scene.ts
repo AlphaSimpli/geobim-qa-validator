@@ -213,8 +213,8 @@ export function createMarkerSymbol(severity: number, selected: boolean, stackInd
   const [r, g, b] = severityRgb(severity);
   const main = new IconSymbol3DLayer({
     resource: { primitive: "circle" },
-    size: selected ? 24 : 14,
-    outline: { color: [255, 255, 255, selected ? 1 : 0.82], size: selected ? 2.4 : 1.2 },
+    size: selected ? 13 : 7,
+    outline: { color: [255, 255, 255, selected ? 1 : 0.78], size: selected ? 1.4 : 0.65 },
     material: { color: [r, g, b, 1] },
   });
   const layers: IconSymbol3DLayer[] = [main];
@@ -222,8 +222,8 @@ export function createMarkerSymbol(severity: number, selected: boolean, stackInd
     layers.push(
       new IconSymbol3DLayer({
         resource: { primitive: "circle" },
-        size: 40,
-        material: { color: [r, g, b, 0.22] },
+        size: 18,
+        material: { color: [r, g, b, 0.14] },
       }),
     );
   }

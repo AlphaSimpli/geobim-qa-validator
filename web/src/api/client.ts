@@ -205,6 +205,7 @@ export function listIssues(
   for (const status of query.status ?? []) params.append("status", status);
   for (const severity of query.severity ?? []) params.append("severity", String(severity));
   if (query.source_type) params.append("source_type", query.source_type);
+  for (const discipline of query.discipline ?? []) params.append("discipline", discipline);
   if (query.search?.trim()) params.append("search", query.search.trim());
   params.append("sort", query.sort ?? "severity_desc");
   params.append("limit", String(query.limit ?? 500));

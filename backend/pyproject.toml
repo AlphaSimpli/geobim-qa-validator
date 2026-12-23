@@ -1,6 +1,6 @@
 [project]
 name = "geobim-qa-validator-backend"
-version = "0.1.0"
+version = "0.2.0"
 description = "GeoBIM QA Validator API and worker: IDS validation, 3D clash detection, BCF export."
 readme = "../README.md"
 requires-python = ">=3.12,<3.13"

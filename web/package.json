@@ -1,7 +1,7 @@
 {
   "name": "geobim-qa-validator-web",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "GeoBIM QA Validator — ArcGIS SceneView inspection, IDS/clash review workflow and BCF export UI",
   "type": "module",
   "scripts": {

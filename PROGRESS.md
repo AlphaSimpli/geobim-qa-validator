@@ -307,4 +307,33 @@ Dockerfiles, fixtures or Git history were modified.
     execution was not run because the workflow is uncommitted/unpushed.
 - No Git commit, no destructive Docker/volume commands, and no Docker stack rebuild/restart.
 
-**Phase 2D complete. All v0.2 phases complete. Stopping here.**
+**Phase 2D was complete at the time of its verification.**
+
+### Phase 2E — AEC coordination workspace
+
+**DONE.** Replaced the starter dashboard with a compact engineering coordination workspace;
+corrected un-georeferenced labels, server-backed issue counts/filtering and pagination, and
+added a searchable audit selector, docked issue inspector, dense-marker cap and visibility
+toggle. Calcite assets now sync to the runtime asset path. Added the minimal backend issue
+discipline filter and updated the application version to `0.2.0`.
+
+#### Phase 2E verification
+
+- **Frontend (`web/`):**
+  - `npm run typecheck`: **PASS** (`tsc --noEmit`, exit 0).
+  - `npm run lint`: **PASS** (`eslint .`, exit 0).
+  - `npm run build`: **PASS** (asset sync and Vite production build; built in 1m 4s).
+- **Docker:** `docker compose up -d --build web`: **PASS**; web container restarted and
+  `http://localhost:5173/` returned HTTP 200.
+- **Live browser at 1440×900:** no Calcite icon errors; Federated Demo rendered all 3
+  discipline layers, ARCH visibility/opacity controls and marker visibility toggle worked,
+  and the georeference drawer reported PASS (3/3, EPSG:26918).
+- **Duplex ARCH + MEP:** UI showed 2,222 total issues (1,243 IDS, 975 clashes, 4 georef),
+  IDS and Georef filters returned rows, and the scene label showed
+  `Local Origin (Un-georeferenced)`.
+- **BCF:** GET returned HTTP 200 and a valid ZIP with `bcf.version`, topic markup and
+  viewpoint files. The integrated browser did not surface a download event for the link;
+  the endpoint response/archive were verified directly.
+- No Git commit was created, and `/tmp/geobim-real-test/` was not modified.
+
+**Phase 2E complete.**

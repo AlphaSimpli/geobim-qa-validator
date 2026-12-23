@@ -18,7 +18,18 @@ from app.models.enums import ClashMode, SourceMode
 logger = get_logger(__name__)
 
 STRUCTURE_SELECTORS = "IfcBeam, IfcColumn, IfcSlab, IfcFooting"
-MEP_SELECTORS = "IfcPipeSegment, IfcDuctSegment, IfcCableCarrierSegment"
+# IFC2X3 exposes generic flow classes where IFC4 models may use specific types.
+MEP_SELECTORS = ", ".join(
+    (
+        "IfcPipeSegment",
+        "IfcDuctSegment",
+        "IfcCableCarrierSegment",
+        "IfcFlowSegment",
+        "IfcFlowFitting",
+        "IfcFlowController",
+        "IfcFlowTerminal",
+    )
+)
 
 
 def default_clash_set_definitions() -> list[dict[str, Any]]:
@@ -78,13 +89,27 @@ def default_clash_set_definitions() -> list[dict[str, Any]]:
 
 
 def seed_default_clash_sets(db: Session) -> int:
-    """Create the default clash sets when the table is empty.
+    """Create defaults on a new database and refresh their maintained selectors.
 
-    Returns the number of inserted configurations.
+    Returns the number of inserted configurations. Existing built-in sets keep
+    their IDs while receiving selector updates from the current definitions.
     """
 
     existing = db.scalar(select(func.count()).select_from(ClashSetConfig)) or 0
     if existing:
+        selectors_by_name = {
+            definition["name"]: definition["selector_b"] for definition in default_clash_set_definitions()
+        }
+        updated = 0
+        defaults = db.scalars(select(ClashSetConfig).where(ClashSetConfig.is_default.is_(True))).all()
+        for config in defaults:
+            selector = selectors_by_name.get(config.name)
+            if selector is not None and config.selector_b != selector:
+                config.selector_b = selector
+                updated += 1
+        if updated:
+            db.commit()
+            logger.info("Updated MEP selectors on %d default clash sets", updated)
         return 0
     for definition in default_clash_set_definitions():
         db.add(ClashSetConfig(is_default=True, **definition))

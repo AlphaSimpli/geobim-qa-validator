@@ -107,6 +107,17 @@ def test_clash_sets_crud(client: TestClient) -> None:
     assert by_name["MEP vs Structure — Hard Clash"]["mode"] == "collision"
     assert by_name["MEP vs Structure — Hard Clash"]["allow_touching"] is False
     assert "IfcWall" in by_name["Architecture vs MEP — Hard Clash"]["selector_a"]
+    mep_selectors = set(by_name["MEP vs Structure — Hard Clash"]["selector_b"].split(", "))
+    assert {
+        "IfcPipeSegment",
+        "IfcDuctSegment",
+        "IfcCableCarrierSegment",
+        "IfcFlowSegment",
+        "IfcFlowFitting",
+        "IfcFlowController",
+        "IfcFlowTerminal",
+    } <= mep_selectors
+    assert all(item["selector_b"] == by_name["MEP vs Structure — Hard Clash"]["selector_b"] for item in sets)
 
     payload = {
         "name": "Walls vs Pipes — 50 mm",
@@ -148,6 +159,27 @@ def test_clash_sets_crud(client: TestClient) -> None:
     assert client.delete(f"/api/v1/clash-sets/{custom['id']}").status_code == 204
     assert client.get(f"/api/v1/clash-sets/{custom['id']}").status_code == 404
     assert client.delete("/api/v1/clash-sets/00000000-0000-0000-0000-000000000000").status_code == 404
+
+
+def test_default_clash_set_seed_refreshes_ifc2x3_selectors(client: TestClient) -> None:
+    from sqlalchemy import select
+
+    from app.core.db import SessionLocal
+    from app.models.audit import ClashSetConfig
+    from app.services.clash_defaults import MEP_SELECTORS, seed_default_clash_sets
+
+    with SessionLocal() as db:
+        defaults = db.scalars(select(ClashSetConfig).where(ClashSetConfig.is_default.is_(True))).all()
+        assert len(defaults) == 3
+        for config in defaults:
+            config.selector_b = "IfcPipeSegment, IfcDuctSegment, IfcCableCarrierSegment"
+        db.commit()
+
+        assert seed_default_clash_sets(db) == 0
+
+    listed = client.get("/api/v1/clash-sets")
+    assert listed.status_code == 200
+    assert all(item["selector_b"] == MEP_SELECTORS for item in listed.json() if item["is_default"])
 
 
 # ---------------------------------------------------------------------------

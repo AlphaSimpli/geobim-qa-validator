@@ -40,7 +40,8 @@ const targets = [
   {
     pkg: "@esri/calcite-components",
     from: join(nodeModules, "@esri/calcite-components/dist/cdn/assets"),
-    to: join(publicDir, "calcite-assets"),
+    to: join(publicDir, "calcite-assets", "assets"),
+    cleanTo: join(publicDir, "calcite-assets"),
   },
 ];
 
@@ -53,7 +54,7 @@ try {
 }
 
 let changed = false;
-for (const { pkg, from, to } of targets) {
+for (const { pkg, from, to, cleanTo } of targets) {
   const version = versionOf(pkg);
   if (!version) {
     console.error(`[sync-assets] Missing ${pkg} in node_modules — run npm install first.`);
@@ -64,7 +65,8 @@ for (const { pkg, from, to } of targets) {
     process.exit(1);
   }
   if (manifest[pkg] === version && existsSync(to)) continue;
-  rmSync(to, { recursive: true, force: true });
+  rmSync(cleanTo ?? to, { recursive: true, force: true });
+  mkdirSync(dirname(to), { recursive: true });
   cpSync(from, to, { recursive: true });
   manifest[pkg] = version;
   changed = true;

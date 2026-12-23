@@ -223,6 +223,13 @@ def test_federated_audit_cross_discipline_clashes_and_georef(client: TestClient,
     assert len(clash_issues) == 3
     assert all(item["model_a_name"] != item["model_b_name"] for item in clash_issues)
     assert all(item["location"] is not None for item in clash_issues)
+    mep_filtered = client.get(f"/api/v1/audits/{audit_id}/issues?source_type=clash&discipline=MEP").json()
+    assert mep_filtered["total"] == 3
+    assert all(
+        item["model_a_discipline"] == "MEP" or item["model_b_discipline"] == "MEP"
+        for item in mep_filtered["items"]
+    )
+    assert client.get(f"/api/v1/audits/{audit_id}/issues?discipline=INVALID").status_code == 422
 
     beam_guid = _guid_by_tag(samples_dir, "federated_str.ifc", "S-B-001")
     water_guid = _guid_by_tag(samples_dir, "federated_mep.ifc", "M-P-001")

@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.models.audit import AuditRun, Issue, utcnow
-from app.models.enums import IssueSource, IssueStatus
+from app.models.enums import Discipline, IssueSource, IssueStatus
 from app.schemas import IssueListResponse, IssueRead, IssueUpdate
 from app.services.scoring import (
     CLOSED_STATUSES,
@@ -83,6 +83,20 @@ def _parse_sources(raw: list[str] | None) -> list[IssueSource]:
     return parsed
 
 
+def _parse_disciplines(raw: list[str] | None) -> list[Discipline]:
+    parsed: list[Discipline] = []
+    for value in _flatten(raw):
+        try:
+            parsed.append(Discipline(value.upper()))
+        except ValueError as exc:
+            allowed = ", ".join(item.value for item in Discipline)
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Invalid discipline filter '{value}'. Allowed: {allowed}",
+            ) from exc
+    return parsed
+
+
 def _apply_sort(statement: Select, sort: str) -> Select:
     if sort == "severity_asc":
         return statement.order_by(
@@ -111,6 +125,7 @@ def list_issues(
     ),
     severity: list[str] | None = Query(None, description="1-5; repeat or comma-separate"),
     source_type: list[str] | None = Query(None, description="ids|clash|georef"),
+    discipline: list[str] | None = Query(None, description="ARCH|STR|MEP|SITE|OTHER"),
     search: str | None = Query(None, max_length=200),
     sort: SortOption = Query("severity_desc"),
     limit: int = Query(100, ge=1, le=500),
@@ -125,6 +140,7 @@ def list_issues(
     statuses = _parse_statuses(status_filter)
     severities = _parse_severities(severity)
     sources = _parse_sources(source_type)
+    disciplines = _parse_disciplines(discipline)
 
     conditions = [Issue.audit_run_id == audit_id]
     if statuses:
@@ -133,6 +149,13 @@ def list_issues(
         conditions.append(Issue.severity.in_(severities))
     if sources:
         conditions.append(Issue.source_type.in_(sources))
+    if disciplines:
+        conditions.append(
+            or_(
+                Issue.model_a_discipline.in_(disciplines),
+                Issue.model_b_discipline.in_(disciplines),
+            )
+        )
     if search and search.strip():
         escaped = search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         pattern = f"%{escaped}%"

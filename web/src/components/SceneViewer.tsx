@@ -33,7 +33,7 @@ import {
   UNDERGROUND_GROUND_OPACITY,
   type CameraPose,
 } from "../lib/scene";
-import type { AuditRun, Discipline, Issue, SceneInfo } from "../types/api";
+import type { AuditModel, AuditRun, Discipline, Issue, SceneInfo } from "../types/api";
 
 setMapAssetPath("/arcgis-map-assets");
 
@@ -65,6 +65,37 @@ interface ModelLayerEntry {
 }
 
 const SEVERITY_LEGEND = [5, 4, 3, 2, 1];
+
+function hasValidCoordinates(model: AuditModel): boolean {
+  const geolocation = model.geolocation;
+  if (!geolocation || geolocation.georeferenced !== true || geolocation.crs_valid !== true) {
+    return false;
+  }
+  const conversion = geolocation.map_conversion;
+  if (!conversion || typeof conversion !== "object" || Array.isArray(conversion)) return false;
+  return ["Eastings", "Northings", "OrthogonalHeight", "Scale"].every((key) => {
+    const value = Reflect.get(conversion, key);
+    return typeof value === "number" && Number.isFinite(value);
+  });
+}
+
+const withTimeout = <T,>(promise: Promise<T>, ms: number, label: string): Promise<T> =>
+  new Promise((resolve, reject) => {
+    const timeoutId = window.setTimeout(
+      () => reject(new Error(`${label} timed out after ${ms}ms`)),
+      ms,
+    );
+    promise.then(
+      (value) => {
+        window.clearTimeout(timeoutId);
+        resolve(value);
+      },
+      (error: unknown) => {
+        window.clearTimeout(timeoutId);
+        reject(error);
+      },
+    );
+  });
 
 function cameraFromPose(pose: CameraPose): Camera {
   return new Camera({
@@ -142,6 +173,7 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
   const [layersTick, setLayersTick] = useState(0);
   const [retryKey, setRetryKey] = useState(0);
   const [underground, setUnderground] = useState(false);
+  const [markersVisible, setMarkersVisible] = useState(true);
   const [groundOpacity, setGroundOpacity] = useState(ABOVE_GROUND_OPACITY * 100);
   const [cameraInfo, setCameraInfo] = useState<CameraReadout | null>(null);
   const [layersOpen, setLayersOpen] = useState(false);
@@ -234,7 +266,7 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
       for (const graphic of createSiteGrid(scene, bounds)) siteLayer.add(graphic);
 
       host.map = map;
-      await host.viewOnReady();
+      await withTimeout(host.viewOnReady(), 10000, "Waiting for scene view");
       if (disposed) return;
       view = host.view;
       viewRef.current = view;
@@ -254,7 +286,11 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
         underground: undergroundRef.current,
         aspect: aspectOf(),
       });
-      await view.goTo(cameraFromPose(pose), { animate: false }).catch(() => undefined);
+      await withTimeout(
+        view.goTo(cameraFromPose(pose), { animate: false }),
+        10000,
+        "Moving to scene camera",
+      ).catch(() => undefined);
       if (disposed) return;
 
       // Camera readout (throttled with requestAnimationFrame).
@@ -321,13 +357,20 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
         // GLB endpoints are intentionally unavailable (409) until the audit
         // succeeds, so layers are only streamed once the audit has completed.
         const originPoint = localToPoint(scene, 0, 0, 0);
-        const settled = await Promise.allSettled(
-          layerSources.map(async (source, index) => {
-            const mesh = await meshUtils.createFromGLTF(originPoint, source.url, {
-              vertexSpace: "local",
-              unit: "meters",
-            });
-            if (disposed) return null;
+        const entries: ModelLayerEntry[] = [];
+        const failures: string[] = [];
+        for (const [index, source] of layerSources.entries()) {
+          if (disposed) return;
+          try {
+            const mesh = await withTimeout(
+              meshUtils.createFromGLTF(originPoint, source.url, {
+                vertexSpace: "local",
+                unit: "meters",
+              }),
+              10000,
+              `Loading ${source.filename}`,
+            );
+            if (disposed) return;
             for (const component of mesh.components ?? []) {
               component.material = {
                 color: disciplineTintColor(source.discipline, 1),
@@ -345,23 +388,16 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
                 },
               }),
             );
-            return { source, layer, mesh } satisfies ModelLayerEntry;
-          }),
-        );
+            entries.push({ source, layer, mesh });
+          } catch (reason: unknown) {
+            const message = reason instanceof Error ? reason.message : String(reason);
+            const failure = `${source.filename}: ${message}`;
+            failures.push(failure);
+            console.warn(`[SceneViewer] Failed to load model layer: ${failure}`);
+          }
+        }
         if (disposed) return;
 
-        const entries: ModelLayerEntry[] = [];
-        const failures: string[] = [];
-        settled.forEach((result, index) => {
-          if (result.status === "fulfilled") {
-            if (result.value) entries.push(result.value);
-          } else {
-            const reason: unknown = result.reason;
-            failures.push(
-              `${layerSources[index].filename}: ${reason instanceof Error ? reason.message : String(reason)}`,
-            );
-          }
-        });
         if (entries.length === 0 && layerSources.length > 0) {
           throw new Error(failures[0] ?? "Model layers could not be loaded.");
         }
@@ -371,8 +407,17 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
             `${failures.length} of ${layerSources.length} model layer(s) failed to load — ${failures[0]}`,
           );
         }
+        const currentView = view;
         await Promise.all(
-          entries.map((entry) => view?.whenLayerView(entry.layer).catch(() => undefined)),
+          entries.map((entry) =>
+            currentView
+              ? withTimeout(
+                  Promise.resolve().then(() => currentView.whenLayerView(entry.layer)),
+                  3000,
+                  `Waiting for ${entry.source.filename} layer view`,
+                ).catch(() => undefined)
+              : Promise.resolve(undefined),
+          ),
         );
         if (disposed) return;
         applyLayerAppearance();
@@ -400,12 +445,6 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
         host.style.cursor = "default";
       } catch {
         /* element may be gone */
-      }
-      const activeView = view ?? viewRef.current;
-      try {
-        if (activeView && !activeView.destroyed) activeView.destroy();
-      } catch {
-        /* map component may have destroyed the view on disconnect */
       }
       viewRef.current = null;
       mapRef.current = null;
@@ -499,6 +538,7 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
     const layer = markersRef.current;
     if (!layer) return;
     layer.removeAll();
+    if (!markersVisible) return;
     const stackByLocation = new globalThis.Map<string, number>();
     const ordered = [...issues].sort((a, b) => {
       if (a.id === selectedIssueId) return 1;
@@ -518,7 +558,7 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
         }),
       );
     }
-  }, [issues, selectedIssueId, scene, viewTick]);
+  }, [issues, markersVisible, selectedIssueId, scene, viewTick]);
 
   /* ---------------------------------------------------------------- */
   /* Element highlight (selected issue -> mesh component, all layers)  */
@@ -548,10 +588,19 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
     applyLayerAppearance();
   }, [issues, selectedIssueId, layersTick, viewTick, applyLayerAppearance]);
 
-  const originLabel = scene.origin_label || "Site origin";
-  const latText = `${Math.abs(scene.origin_lat).toFixed(4)}° ${scene.origin_lat >= 0 ? "N" : "S"}`;
-  const lonText = `${Math.abs(scene.origin_lon).toFixed(4)}° ${scene.origin_lon >= 0 ? "E" : "W"}`;
+  const hasRealCoordinates = models.length > 0 && models.every(hasValidCoordinates);
+  const coordinateSystems = [
+    ...new Set(
+      models
+        .map((model) => model.geolocation?.normalized_crs)
+        .filter((crs): crs is string => typeof crs === "string" && crs.length > 0),
+    ),
+  ];
+  const originLabel = hasRealCoordinates
+    ? "Georeferenced"
+    : "Local Origin (Un-georeferenced)";
   const glbNodes = audit.summary.glb?.node_count ?? audit.summary.elements.length;
+  const modelCount = Math.max(models.length, 1);
   const visibleDisciplineCount = availableDisciplines.filter(
     (discipline) => disciplineVisible[discipline] ?? true,
   ).length;
@@ -566,28 +615,14 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
         aria-label={`3D scene of ${audit.name}`}
       />
 
-      {/* Top-left: model / site context */}
-      <div className="scene-hud scene-context">
-        <div className="scene-context-kicker">
-          <calcite-icon icon="cube" scale="s" />
-          <span>3D coordination view</span>
-        </div>
-        <div className="scene-context-title" title={audit.name}>
-          {audit.name}
-        </div>
-        <div className="scene-context-meta">
-          <span className="scene-context-site">
-            <calcite-icon icon="map-pin" scale="s" />
-            {originLabel}
-          </span>
-          <span className="scene-context-coords">
-            {latText} · {lonText}
-          </span>
-          <span className="scene-context-tag">
-            {layerSources.length > 1 ? `${layerSources.length} models · ` : ""}
-            {audit.summary.ifc_schema} · {glbNodes} elements
-          </span>
-        </div>
+      <div className={`scene-hud scene-context${hasRealCoordinates ? "" : " is-local-origin"}`}>
+        <span>{originLabel}</span>
+        {hasRealCoordinates && coordinateSystems.length > 0 ? (
+          <code>{coordinateSystems.join(" · ")}</code>
+        ) : null}
+        <span className="scene-context-tag">
+          {modelCount} {modelCount === 1 ? "model" : "models"} · {audit.summary.ifc_schema} · {glbNodes} elements
+        </span>
         {loadWarning ? (
           <div className="scene-warning" role="status">
             <calcite-icon icon="exclamation-mark-triangle" scale="s" />
@@ -718,6 +753,15 @@ function SceneCanvas({ audit, issues, selectedIssueId, onSelectIssue }: SceneVie
             onChange={(event) => setGroundOpacity(Number(event.target.value))}
           />
         </div>
+        <button
+          type="button"
+          className="scene-reset"
+          aria-pressed={markersVisible}
+          onClick={() => setMarkersVisible((visible) => !visible)}
+        >
+          <calcite-icon icon={markersVisible ? "view-visible" : "view-hide"} scale="s" />
+          {markersVisible ? "Hide issue markers" : "Show issue markers"}
+        </button>
         <button type="button" className="scene-reset" onClick={handleResetView}>
           <calcite-icon icon="reset" scale="s" />
           Reset view

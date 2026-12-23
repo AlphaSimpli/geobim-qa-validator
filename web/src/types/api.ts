@@ -442,6 +442,7 @@ export interface IssueQuery {
   status?: IssueStatus[];
   severity?: number[];
   source_type?: IssueSource;
+  discipline?: Discipline[];
   search?: string;
   sort?: IssueSort;
   limit?: number;

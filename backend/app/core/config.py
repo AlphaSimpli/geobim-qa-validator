@@ -29,7 +29,7 @@ class Settings(BaseSettings):
 
     # --- Application ------------------------------------------------------
     app_name: str = "GeoBIM QA Validator"
-    app_version: str = "0.1.0"
+    app_version: str = "0.2.0"
     environment: Literal["development", "test", "production"] = "development"
     api_prefix: str = "/api/v1"
     log_level: str = "INFO"

@@ -26,8 +26,6 @@ export interface UploadPanelProps {
   selectedClashSetIds: string[];
   onToggleClashSet: (clashSetId: string) => void;
   onUpload: (payload: UploadPayload) => Promise<boolean>;
-  onDemo: () => void | Promise<void>;
-  onFederatedDemo: () => void | Promise<void>;
   onOpenClashSets: () => void;
   busy: boolean;
   error: string | null;
@@ -68,8 +66,6 @@ export default function UploadPanel({
   selectedClashSetIds,
   onToggleClashSet,
   onUpload,
-  onDemo,
-  onFederatedDemo,
   onOpenClashSets,
   busy,
   error,
@@ -497,22 +493,6 @@ export default function UploadPanel({
             ? `Run federated audit (${models.length} models)`
             : "Run compatibility audit"}
       </calcite-button>
-
-      <div className="upload-demo-row">
-        <button type="button" className="demo-button" onClick={() => void onDemo()} disabled={busy}>
-          <calcite-icon icon="play" scale="s" />
-          Run Demo Audit
-        </button>
-        <button
-          type="button"
-          className="demo-button demo-button-primary"
-          onClick={() => void onFederatedDemo()}
-          disabled={busy}
-        >
-          <calcite-icon icon="layers" scale="s" />
-          Run Federated Demo
-        </button>
-      </div>
 
       <p className="upload-footnote">
         <calcite-icon icon="information" scale="s" />

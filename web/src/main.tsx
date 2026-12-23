@@ -69,7 +69,7 @@ const SOURCE_FILTERS: Array<{ value: IssueSource | "all"; label: string }> = [
 const ISSUE_PAGE_SIZE = 100;
 const ISSUE_PANE_WIDTH_STORAGE_KEY = "geobim-qa-issue-pane-width";
 const DEFAULT_ISSUE_PANE_WIDTH = 460;
-const MIN_ISSUE_PANE_WIDTH = 340;
+const MIN_ISSUE_PANE_WIDTH = 360;
 const MIN_SCENE_PANE_WIDTH = 360;
 const SPLITTER_WIDTH = 6;
 
@@ -94,10 +94,7 @@ function saveIssuePaneWidth(width: number): void {
 }
 
 function issuePaneBounds(containerWidth: number): { min: number; max: number } {
-  const max = Math.min(
-    containerWidth * 0.6,
-    containerWidth - MIN_SCENE_PANE_WIDTH - SPLITTER_WIDTH,
-  );
+  const max = containerWidth - MIN_SCENE_PANE_WIDTH - SPLITTER_WIDTH;
   return { min: MIN_ISSUE_PANE_WIDTH, max: Math.max(MIN_ISSUE_PANE_WIDTH, max) };
 }
 
@@ -937,15 +934,15 @@ function App() {
                           setSaveFeedback(null);
                         }}
                       />
-                      <div className="inspector-actions">
-                        <button type="button" className="new-audit-button" onClick={() => void saveIssue()}>
-                          Save changes
-                        </button>
-                        {saveFeedback ? <span className="save-feedback" role="status">{saveFeedback}</span> : null}
-                        <a className="link-button" href={issueBcfUrl(selectedIssue.id)} download>Export issue BCF</a>
-                      </div>
                     </div>
                   </div>
+                  <footer className="inspector-actions">
+                    <button type="button" className="new-audit-button" onClick={() => void saveIssue()}>
+                      Save changes
+                    </button>
+                    {saveFeedback ? <span className="save-feedback" role="status">{saveFeedback}</span> : null}
+                    <a className="link-button" href={issueBcfUrl(selectedIssue.id)} download>Export issue BCF</a>
+                  </footer>
                 </section>
               ) : (
                 <>
